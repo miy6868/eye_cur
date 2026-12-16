@@ -38,6 +38,8 @@
 |---|---|
 | `backend/server.py` | FastAPI 서버(`/health`, `/demo/`(`demo/` 폴더 그대로), `/ws`). 세션은 동시에 1개만. 인증(origin + `runtime.json` 토큰) 뒤 맨 먼저 `settings`를 보낸다. 보정 기록은 `logs/pursuit.jsonl`, 클릭 기록은 `logs/clicks.jsonl`에 한 줄씩 쌓인다(config.toml `save_calibration_log = false`면 둘 다 저장 안 함) |
 | `backend/tracker.py` | 카메라 프레임 → `frame` 메시지. 시선 모델은 별도 스레드라 느려도 눈·입 판정 프레임은 막히지 않는다. 눈 감는 중·얼굴 잃음 직후 250ms와 500ms 넘게 늦은 시선 결과는 버린다. 얼굴을 여러 개 찾고 `FaceLock`이 사용자 얼굴을 고른다(처음엔 가장 큰 얼굴, 이후 같은 자리 얼굴, 훨씬 작은 뒷사람은 무시). 사람이 바뀌면 얼굴 잃음과 같이 입·눈 상태를 끊는다 |
+| `backend/gaze_geometry.py` | 정규화 공간 시선 → 카메라 기준 각도(`gazeCamera`)와 카메라 평면 점(`gazePlane`). 순수 numpy. 정규화 회전·벡터 부호 규약은 UniGaze 공식 코드와 같다 |
+| `backend/intrinsics.py` | 카메라 내부 파라미터 파일 읽기(저장소 기준 경로), 영상 크기에 맞추기, 크기마다 한 번 만든 표로 왜곡 펴기, 체스판 재기 계산 |
 | `backend/gestures.py` | 눈·입 판정. 눈은 사람마다 평소 뜬 눈(80분위)을 기준으로 삼고, 눈·입 모두 문턱값 두 개로 상태가 깜빡이지 않게 한다 |
 | `backend/camera.py` | OS별 카메라 열기(Windows DSHOW / Linux V4L2)와 최신 프레임만 남기는 읽기 스레드. 큰 크기는 MJPG를 요청하지 않으면 YUYV로 10fps가 되는 웹캠이 있다. Windows DSHOW는 크기를 바꾸면 형식이 되돌아가 MJPG를 크기 뒤에 다시 요청해야 한다. 시작 때 고른 카메라 번호는 `CONFIG`에만 넣고 config.toml 파일은 바꾸지 않는다. 카메라 이름은 OpenCV가 주지 않아 Linux는 `/sys/class/video4linux`, Windows는 DirectShow 장치 목록(OpenCV DSHOW 번호와 같은 순서)을 ctypes COM 호출로 읽는다. 오래 켜 두면 DSHOW 연결만 초당 1장꼴로 느려지는 일이 있어 `StallWatch`가 멈춤을 판정해 스스로 다시 연다 |
 | `backend/config.py`, `config.toml` | 모든 사용자 설정. config.toml은 git에 포함되고 사용자가 직접 고친다(BOM 있어도 읽음) |
@@ -53,7 +55,7 @@
 | `extension/popup.html`, `popup.js` | 토큰 입력, 시작/다시 보정/중지, 상태, 스위치 두 개(정보 표시, 키보드 자동 표시) |
 | `demo/` | 시연 페이지(`/demo`). `index.html` 첫 화면(테스트 \| 게임), `test.html` 기능 점검(예전 demo.html), `games.html` 목록, `ghost`·`ship`·`mole`·`math.html` 게임. `gaze.js`가 content.js가 보내는 시선 좌표(없으면 마우스)를 받고, `kit.js`는 게임 공용(캔버스·입자·효과음·최고 점수), `style.css`는 공용 모양. 게임 장면은 이미지 파일 없이 캔버스로 그리고(인터넷 없이 동작), `img/*.jpg`는 게임 목록용 실제 게임 화면 캡처. 게임은 모두 클릭 없이 좌표만 쓴다(두더지·덧셈 곱셈은 응시, 시작 버튼만 클릭) |
 | `vendor/unigaze.py` | UniGaze-B를 torch만으로 다시 쓴 것. 설치 때 ONNX 변환에만 쓴다 |
-| `scripts/` | `download_models.py`(가중치 → ONNX), `build_words.py`(추천 단어), `check_cpu.py`(카메라 없이 모델 점검, setup.ps1 마지막에 실행), `check_camera.py`(카메라·얼굴·시선 확인), `compare_inputs.cjs`(보정 기록으로 시선 입력 방식별 오차 비교), `replay_clicks.cjs`(클릭 기록으로 클릭 연속 보정 켬/끔 비교), `compare_selectors.cjs`(보정 기록의 떨림으로 대상 고르기 방식 비교), `compare_filters.cjs`(보정 기록으로 떨림 필터의 떨림·따라감 비교) |
+| `scripts/` | `download_models.py`(가중치 → ONNX), `build_words.py`(추천 단어), `check_cpu.py`(카메라 없이 모델 점검, setup.ps1 마지막에 실행), `check_camera.py`(카메라·얼굴·시선 확인), `compare_inputs.cjs`(보정 기록으로 시선 입력 방식별 오차 비교), `replay_clicks.cjs`(클릭 기록으로 클릭 연속 보정 켬/끔 비교), `compare_selectors.cjs`(보정 기록의 떨림으로 대상 고르기 방식 비교), `compare_filters.cjs`(보정 기록으로 떨림 필터의 떨림·따라감 비교), `calibrate_camera.py`(휴대폰·태블릿 화면 체스판으로 카메라 내부 파라미터 재기) |
 | `setup.*`, `start.*` | uv로 Python 3.11 venv·CPU torch·requirements·모델 변환 / 서버 실행 |
 
 ## 테스트 파일
@@ -61,15 +63,16 @@
 |---|---|
 | `tests/core.test.cjs` | core.js 전부(클릭 판정·메뉴용 long, 회귀, 필터, 선택기, 보정 순서·중앙값, 드리프트, 눈 크기, 추천, 조합 글자 바꾸기, 스크롤 속도) |
 | `tests/worker.test.cjs` | worker.js를 가짜 `chrome`·WebSocket·타이머로 `vm`에서 실행(`harness()`). 탭 전환, 재연결, 보정 저장/폐기, 초점 처리, iframe 중계, 탭 고르기(`listTabs`/`switchTab`) |
-| `tests/test_backend.py` | `/health`, `/demo` 페이지들, 소켓 인증·정리·처음 `settings`, 보정 기록 저장 |
+| `tests/test_backend.py` | `/health`, `/demo` 페이지들, 소켓 인증·정리·처음 `settings`, 보정·클릭 기록 저장 |
+| `tests/test_gaze_geometry.py`, `test_intrinsics.py` | 시선 되돌리기(머리 자세가 달라도 같은 평면 점), 카메라 파라미터(체스판 찾기, 알려진 카메라 되찾기, 크기 맞추기, 표 다시 쓰기) |
 | `tests/test_face_lock.py` | 여러 얼굴 중 사용자 얼굴 고르기(가장 큰 얼굴, 따라가기, 뒷사람 무시, 잊기) |
 | `tests/test_gestures.py`, `test_normalization.py`, `test_tracker_async.py`, `test_camera.py` | 눈·입 판정, 얼굴 정규화·머리 각도·텐서, 느린 모델이 눈 프레임을 막지 않는지, 카메라 선택·멈춤 판정·다시 열기(가짜 카메라) |
 
 ## 메시지
 서버 ↔ 워커 (`/ws`, JSON)
-- 워커 → 서버: 처음 `{type:'auth', token}` (5초 안). 이후 `calibrationLog`, `stop`.
+- 워커 → 서버: 처음 `{type:'auth', token}` (5초 안). 이후 `calibrationLog`, `clickLog`, `stop`.
 - 서버 → 워커: `settings {click, select, calibration, scroll, keyboard, shortcuts, words}`(인증 직후 한 번. `words`는 `my_words.txt`를 연결마다 다시 읽은 단어 배열), `status {message}`, `frame {...}`, `error {error, recoverable?}`. 토큰·origin이 틀리면 close 1008.
-- `frame` 필드: `valid, time(ms, 촬영 시각), eyesReady, closing, closed, openness, mouthOpen, mar, ear, cameraFps, gazeFps, cameraSize [w, h]`(fps는 최근 2초 기준, 정보 상자 표시용). 시선이 나온 프레임에만 `gaze [yaw, pitch], gazeTime, captureAgeMs, inferenceMs, headRoll, headDistance(mm), headPitch, headYaw, iris, normRotation(정규화 회전 3×3 행 순서), faceCenter(mm, 카메라 좌표)`, 그리고 `gazeCamera`(카메라 기준으로 되돌린 [yaw, pitch])와 `gazePlane`(시선이 카메라 평면에 닿는 점 [x, y] mm, 화면 반대쪽을 보면 없음). `gaze`는 정규화 공간 값 그대로다. content.js는 config `gaze_input`에 따라 셋 중 하나를 `gaze`로 바꿔 쓰고 원래 값은 `gazeNormalized`에 둔다(`selectGaze`). 실패 시 `error`/`gazeError`.
+- `frame` 필드: `valid, time(ms, 촬영 시각), eyesReady, closing, closed, openness, mouthOpen, mar, ear, cameraFps, gazeFps, cameraSize [w, h]`(fps는 최근 2초 기준, 정보 상자 표시용). 시선이 나온 프레임에만 `gaze [yaw, pitch], gazeTime, captureAgeMs, inferenceMs, headRoll, headDistance(mm), headPitch, headYaw, iris, normRotation(정규화 회전 3×3 행 순서), faceCenter(mm, 카메라 좌표)`, 모든 프레임에 `intrinsics`(`measured` = config `camera_intrinsics` 파일을 씀, `estimated` = 추정값), 그리고 `gazeCamera`(카메라 기준으로 되돌린 [yaw, pitch])와 `gazePlane`(시선이 카메라 평면에 닿는 점 [x, y] mm, 화면 반대쪽을 보면 없음). `gaze`는 정규화 공간 값 그대로다. content.js는 config `gaze_input`에 따라 셋 중 하나를 `gaze`로 바꿔 쓰고 원래 값은 `gazeNormalized`에 둔다(`selectGaze`). 실패 시 `error`/`gazeError`.
 
 워커 ↔ 페이지 (`chrome.tabs.sendMessage` / `runtime.sendMessage`, 모두 `context`(UUID)로 오래된 페이지 메시지를 거른다)
 - 워커 → 페이지: `start {context, calibration, settings}`(워커가 기억한 마지막 `settings`), `suspend`, 그리고 서버 메시지(`settings`, `status`, `frame`)를 맨 위 프레임(`frameId: 0`)에만 그대로 전달. `frame`은 페이지가 처리를 마치고 답해야 다음 것을 보내고, 그 사이 온 것은 최신 하나만 남긴다(느린 페이지에서 몇 초 전 시선이 쌓였다). 그래서 content.js는 처리한 **뒤에** 답한다.

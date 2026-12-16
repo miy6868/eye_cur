@@ -1,5 +1,4 @@
 """CPU-only webcam inference. No image leaves this process."""
-import json
 import os
 import time
 from collections import deque
@@ -15,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 from backend.camera import LatestCamera
 from backend.config import CONFIG
 from backend.gaze_geometry import gaze_inputs
+from backend.intrinsics import Undistorter, load_intrinsics
 from backend.gestures import EyeState, MouthState, mouth_ratio
 
 # UniGaze는 ImageNet 사진의 채널별 평균·표준편차(RGB 순서)로 정규화한 얼굴로 학습했다
@@ -209,10 +209,9 @@ class Tracker:
         self.gaze_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gaze-inference")
         self.gaze_future = None
         self.gaze_blocked_until = 0
-        self.camera_config = None
-        intrinsics = CONFIG["camera_intrinsics"]
-        if intrinsics:
-            self.camera_config = json.loads(Path(intrinsics).read_text(encoding="utf-8-sig"))
+        # 잰 카메라 파라미터(scripts/calibrate_camera.py). 비었으면 None이고 추정값을 쓴다
+        intrinsics = load_intrinsics(CONFIG["camera_intrinsics"])
+        self.undistorter = Undistorter(intrinsics) if intrinsics else None
         try:
             self.cap = LatestCamera(CONFIG["camera_index"])
         except Exception:
@@ -228,6 +227,8 @@ class Tracker:
         payload.update(cameraFps=self.camera_rate.value(now), gazeFps=self.gaze_rate.value(now))
         if self.size:
             payload["cameraSize"] = self.size
+        # 정보 상자·기록용: 잰 카메라 파라미터를 실제로 쓰는지
+        payload["intrinsics"] = "measured" if self.undistorter and self.undistorter.camera is not None else "estimated"
         return payload
 
     def _read(self):
@@ -241,11 +242,11 @@ class Tracker:
         height, width = frame.shape[:2]
         self.camera_rate.add(stamp)
         self.size = [width, height]
-        if self.camera_config:
-            camera = np.array(self.camera_config["camera_matrix"], dtype=np.float64)
-            distortion = np.array(self.camera_config["dist_coefficients"], dtype=np.float64)
-            frame = cv2.undistort(frame, camera, distortion)
-        else:
+        camera = None
+        if self.undistorter:
+            # 크기마다 한 번 만든 표로 렌즈 왜곡을 편다. 펴고 나면 왜곡 계수는 0으로 본다(아래 normalize_face)
+            frame, camera = self.undistorter.apply(frame)
+        if camera is None:
             # Approximation for a fixed-head MVP; never claimed as camera calibration.
             focal = float(max(width, height))
             camera = np.array([[focal, 0, width / 2], [0, focal, height / 2], [0, 0, 1.]])

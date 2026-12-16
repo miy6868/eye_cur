@@ -10,3 +10,4 @@ runtime.json
 *.log
 logs/
 *.kate-swp
+checkerboard.png
