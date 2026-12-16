@@ -209,7 +209,7 @@ class Tracker:
         self.gaze_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gaze-inference")
         self.gaze_future = None
         self.gaze_blocked_until = 0
-        # 잰 카메라 파라미터(scripts/calibrate_camera.py). 비었으면 None이고 추정값을 쓴다
+        # 잰 카메라 파라미터(./start.sh camera). 파일이 없으면 None이고 추정값을 쓴다
         intrinsics = load_intrinsics(CONFIG["camera_intrinsics"])
         self.undistorter = Undistorter(intrinsics) if intrinsics else None
         try:

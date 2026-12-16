@@ -73,9 +73,11 @@ async function attach(tabId) {
     }
     await chrome.scripting.executeScript({target: {tabId}, files: ['vendor/es-hangul.js', 'core.js', 'dom.js', 'content.js']});
     if (!enabled || expected !== generation) return;
+    const {choices} = await chrome.storage.local.get('choices');
+    if (!enabled || expected !== generation) return;
     const nextContext = crypto.randomUUID();
     activeTab = tabId; context = nextContext;
-    await chrome.tabs.sendMessage(tabId, {type: 'start', context: nextContext, calibration: savedCalibration, settings});
+    await chrome.tabs.sendMessage(tabId, {type: 'start', context: nextContext, calibration: savedCalibration, settings: withChoices(settings, choices)});
     if (expected === generation) {
       clearTimeout(pageRetryTimer); pageRetryTimer = null; pageRetryAttempt = 0;
     }
@@ -90,6 +92,18 @@ async function attach(tabId) {
       } else retryPage();
     }
   }
+}
+
+// 효과 비교 화면(report.html)에서 '추천대로 쓰기'로 고른 값을 서버 값(config.toml) 위에 얹는다.
+// choices = {calibration: {...}, select: {...}, filter: 이름}. 고른 것이 없으면 서버 값 그대로
+function withChoices(base, choices) {
+  if (!choices || typeof choices !== 'object') return base;
+  const merged = {...(base || {})};
+  for (const section of ['calibration', 'select']) {
+    if (choices[section] && typeof choices[section] === 'object') merged[section] = {...merged[section], ...choices[section]};
+  }
+  if (typeof choices.filter === 'string') merged.filter = choices.filter;
+  return merged;
 }
 
 async function followFocusedTab() {
@@ -183,6 +197,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (message.type === 'start' && !sender.tab) {
     start(message.tabId, message.token).then(() => reply({ok: true})).catch(error => reply({error: error.message}));
+    return true;
+  }
+  // 효과 비교 화면이 고른 값을 바꿨다: 지금 페이지에서 떼어 두고, 다음에 붙을 때(웹페이지 탭으로 돌아올 때) 새 값으로 시작한다
+  if (message.type === 'choicesChanged') {
+    if (enabled) detach('설정이 바뀌었습니다. 웹페이지로 돌아오면 새 설정으로 계속합니다.').then(() => reply({ok: true}));
+    else reply({ok: true});
     return true;
   }
   const current = sender.tab?.id === activeTab && message.context === context;

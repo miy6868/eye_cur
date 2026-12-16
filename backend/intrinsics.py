@@ -1,7 +1,7 @@
 """카메라 내부 파라미터(초점거리·중심·렌즈 왜곡): 파일 읽기, 영상 크기 맞추기, 왜곡 펴기, 체스판으로 재기.
 
 scripts/calibrate_camera.py가 휴대폰·태블릿 화면에 띄운 체스판으로 재서 JSON으로 저장하고,
-Tracker가 config.toml camera_intrinsics로 읽는다. 재지 않으면 Tracker는 추정값(초점거리 = 영상 긴 변)을 쓴다.
+Tracker가 config.toml camera_intrinsics(기본 camera_intrinsics.json)로 읽는다. 아직 재지 않아 파일이 없으면 Tracker는 추정값(초점거리 = 영상 긴 변)을 쓴다.
 """
 import json
 from pathlib import Path
@@ -19,8 +19,8 @@ def intrinsics_path(value):
 
 
 def load_intrinsics(value):
-    """config.toml camera_intrinsics → {"camera_matrix", "dist_coefficients", "image_size"?} 또는 None(비었으면)."""
-    if not value:
+    """config.toml camera_intrinsics → {"camera_matrix", "dist_coefficients", "image_size"?} 또는 None(비었거나 아직 재지 않아 파일이 없으면)."""
+    if not value or not intrinsics_path(value).exists():
         return None
     data = json.loads(intrinsics_path(value).read_text(encoding="utf-8-sig"))
     camera = np.array(data["camera_matrix"], dtype=np.float64)
@@ -29,6 +29,13 @@ def load_intrinsics(value):
     data["dist_coefficients"] = np.array(data.get("dist_coefficients", []), dtype=np.float64).reshape(-1)
     data["camera_matrix"] = camera
     return data
+
+
+def intrinsics_id(value):
+    """보정이 어느 카메라 값으로 만들어졌는지 구별하는 이름. 확장이 보정 방식 이름에 붙여, 카메라를 새로 재면 예전 보정을 버린다."""
+    if not value or not intrinsics_path(value).exists():
+        return "estimated"
+    return f"measured-{int(intrinsics_path(value).stat().st_mtime)}"
 
 
 def scaled_camera(camera, measured_size, size):

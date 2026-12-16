@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><title>eye_cur 효과 비교</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.6 system-ui, sans-serif; color: #111827; background: #f6f7f9; }
+  main { max-width: 820px; margin: 0 auto; padding: 24px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  #summary { color: #4b5563; margin: 0 0 16px; }
+  section { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 16px 18px; margin: 12px 0; }
+  h2 { font-size: 17px; margin: 0 0 6px; display: flex; gap: 8px; align-items: center; }
+  .badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: #e5e7eb; color: #374151; }
+  .badge.good { background: #d1fae5; color: #065f46; }
+  .badge.wait { background: #fef3c7; color: #92400e; }
+  .verdict { margin: 0 0 8px; font-weight: 600; }
+  .need { margin: 0 0 8px; color: #92400e; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 4px 8px; border-top: 1px solid #f0f1f3; }
+  th { color: #6b7280; font-weight: 600; }
+  tr.now td { background: #eff6ff; }
+  small { color: #6b7280; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+  button { padding: 10px 16px; border: 0; border-radius: 8px; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  .primary { background: #175cd3; color: #fff; }
+  .secondary { background: #e5e7eb; color: #111827; }
+  #message { margin-top: 12px; font-weight: 600; color: #065f46; }
+  #error { color: #b91c1c; font-weight: 600; }
+  code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; }
+</style>
+<main>
+  <h1>효과 비교</h1>
+  <p id="summary">기록을 읽는 중…</p>
+  <p id="error" hidden></p>
+  <div id="sections"></div>
+  <div class="actions">
+    <button id="apply" class="primary" disabled>추천대로 쓰기</button>
+    <button id="reset" class="secondary" hidden>config.toml 값으로 되돌리기</button>
+    <button id="refresh" class="secondary">다시 계산</button>
+  </div>
+  <p id="message" hidden></p>
+  <p><small>평소처럼 보정하고 클릭하며 쓰면 기록이 쌓이고, 이 화면을 열 때마다 그 기록으로 다시 비교합니다.
+    같은 기록으로 방법끼리 견주는 값이라 절대 정확도와는 다를 수 있습니다.</small></p>
+</main>
+<script src="core.js"></script>
+<script src="measure.js"></script>
+<script src="report.js"></script>
+</html>

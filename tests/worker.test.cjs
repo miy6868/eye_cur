@@ -303,3 +303,25 @@ test('a slow page gets the newest frame instead of a backlog', async () => {
   await h.sockets[0].receive({type: 'frame', n: 4});
   assert.equal(h.sent.at(-1).n, 4);
 });
+
+test('choices from the report page sit on top of server settings and apply when a page attaches again', async () => {
+  const stored = {};
+  const h = harness(stored); await h.message({type: 'start', tabId: 1, token: 'test'}); h.sockets[0].open();
+  await h.sockets[0].receive({type: 'settings', calibration: {gaze_input: 'plane', smoothing: 3}, select: {method: 'nearest', dwell_ms: 50}});
+  stored.choices = {calibration: {gaze_input: 'camera'}, select: {method: 'bayes'}, filter: 'One Euro'};
+  await h.message({type: 'choicesChanged'}, {tab: {id: 9}});
+  // 지금 페이지에서 떼어 두었다가 웹페이지 탭에 다시 붙을 때 새 값으로 시작한다
+  assert.equal(h.sent.filter(m => m.type === 'suspend').at(-1).tabId, 1);
+  await h.activate(2);
+  const start = h.current();
+  assert.equal(start.tabId, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(start.settings.calibration)), {gaze_input: 'camera', smoothing: 3});
+  assert.deepEqual(JSON.parse(JSON.stringify(start.settings.select)), {method: 'bayes', dwell_ms: 50});
+  assert.equal(start.settings.filter, 'One Euro');
+  // 되돌리면 서버 값 그대로
+  delete stored.choices;
+  await h.message({type: 'choicesChanged'});
+  await h.activate(1);
+  assert.equal(h.current().settings.calibration.gaze_input, 'plane');
+  assert.equal(h.current().settings.filter, undefined);
+});

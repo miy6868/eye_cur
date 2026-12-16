@@ -5,7 +5,7 @@
   const SETTINGS = {
     click: {mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
     select: {dwell_ms: 300, switch_margin_px: 30, method: 'nearest', bayes_half_life_ms: 400, bayes_dwell_ms: 150, bayes_share: .35, bayes_sigma_px: 25, bayes_none_sigmas: 2},
-    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06},
+    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06, camera: 'estimated'},
     scroll: {band: .25, min_px: 150, max_px: 1200},
     keyboard: {height: 75},
   };
@@ -356,7 +356,7 @@
   // 떨림 제거 필터 4: One Euro(Casiez 2012). 느리게 움직일 때는 많이 거르고(떨림↓), 빨리 움직이면 덜 거른다(지연↓).
   // 차단 주파수 = minCutoff + beta × 속도(px/s). 시선 값은 초당 약 9번이라 차단 주파수는 4.5Hz보다 낮아야 뜻이 있다.
   // 조정법(원 저자): beta 0에서 minCutoff를 떨림이 참을 만할 때까지 낮추고, 그다음 빠르게 옮길 때 늦지 않을 만큼 beta를 올린다.
-  // 기본값 0.2Hz, 0.002는 합성 떨림(x 약 38px·y 27px)으로 scripts/compare_filters.cjs를 돌려 고른 것: beta 0.005는 떨림이 거의 그대로 지나갔다(23px)
+  // 기본값 0.2Hz, 0.002는 합성 떨림(x 약 38px·y 27px)으로 같은 필터 비교(measure.js compareFilters)로 고른 것: beta 0.005는 떨림이 거의 그대로 지나갔다(23px)
   class OneEuroFilter {
     constructor(minCutoff = .2, beta = .002, dCutoff = 1) {
       this.minCutoff = minCutoff; this.beta = beta; this.dCutoff = dCutoff;
@@ -378,7 +378,7 @@
       return [...this.value];
     }
   }
-  // F 키로 순환하는 떨림 제거 필터. '끔'이면 원본 점을 그대로 쓴다. content.js와 scripts/compare_filters.cjs가 같이 쓴다
+  // F 키로 순환하는 떨림 제거 필터. '끔'이면 원본 점을 그대로 쓴다. content.js와 measure.js(효과 비교)가 같이 쓴다
   const FILTERS = [
     {name: '끔', create: () => null},
     // 시선 값은 초당 약 9번 온다. 약한 필터(5개, 0.45)는 떨림이 남아서 쓰기 어려워 '강'부터 둔다

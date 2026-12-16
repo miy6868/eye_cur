@@ -13,8 +13,8 @@ cpu_threads = 0
 # true: 8비트로 줄인 UniGaze 모델(약 2배 빠름, 조금 더 흔들림). false면 원래 크기(fp32) 모델
 gaze_int8 = true
 
-# 측정한 카메라 내부 파라미터 JSON 파일 경로(camera_matrix, dist_coefficients). 비우면 추정값을 쓴다
-camera_intrinsics = ""
+# 잰 카메라 내부 파라미터 JSON 파일(./start.sh camera로 잰다). 파일이 없거나 비우면 추정값을 쓴다
+camera_intrinsics = "camera_intrinsics.json"
 
 # true: 보정할 때마다 시선 값·점 위치·오차를 logs/pursuit.jsonl에, 클릭마다 시선 값·요소 위치를 logs/clicks.jsonl에 한 줄씩 쌓는다(카메라 영상은 없음). 분석용. false면 저장하지 않는다
 save_calibration_log = true
@@ -72,10 +72,10 @@ smoothing = 3      # 보정 곡선의 평활(얇은 판 스플라인). 작을수
 #   "plane"      = 얼굴 중심에서 나간 시선이 카메라 평면과 만나는 점(mm). 고개를 기울이거나 자리를 옮겨도 같은 화면 점이면 같은 값
 #   "camera"     = 시선 각도를 카메라 기준으로 되돌린 값(고개 기울기는 지우지만 자리 이동은 못 지운다)
 #   "normalized" = UniGaze 출력 그대로(예전 방식)
-# 보정 기록에는 셋이 모두 남아서 scripts/compare_inputs.cjs로 같은 기록에서 비교할 수 있다
+# 보정 기록에는 셋이 모두 남아서 확장 팝업의 "효과 비교 보기"에서 같은 기록으로 비교한다
 gaze_input = "plane"
 # 클릭 연속 보정: 작은 요소를 클릭하면 그 순간 시선과 요소 가운데를 보정 표본으로 더해 다시 맞춘다(쓰는 동안 밀리는 시선을 따라간다)
-# 켜든 끄든 클릭마다 logs/clicks.jsonl에 남고(save_calibration_log = true일 때), scripts/replay_clicks.cjs로 켰을 때와 껐을 때 오차를 같은 기록에서 비교한다
+# 켜든 끄든 클릭마다 logs/clicks.jsonl에 남고(save_calibration_log = true일 때), 확장 팝업의 "효과 비교 보기"에서 켰을 때와 껐을 때 오차를 같은 기록으로 비교한다
 click_refit = true
 click_samples = 20     # 최근 클릭 몇 개까지 쓸지(오래된 것부터 잊는다)
 click_max_px = 200     # 가로·세로가 이보다 큰 요소는 어디를 봤는지 몰라 쓰지 않는다

@@ -528,3 +528,88 @@ test('filter list starts at the fixation filter and every entry can be made', ()
   assert.equal(FILTERS[DEFAULT_FILTER].name, '응시 고정(120px)');
   for (const choice of FILTERS) { const f = choice.create(); if (f) assert.equal(f.update([1, 2], 0).length, 2); }
 });
+
+// ── measure.js: 효과 비교 화면의 계산 ──
+const measure = require('../extension/measure.js');
+// 합성 보정 기록: plane은 목표에 비례(잡음 작음), normalized는 바퀴마다 통째로 밀린다(머리가 움직인 것처럼)
+function syntheticLog(seed = 1) {
+  let state = seed;
+  const noise = () => { state = (state * 16807) % 2147483647; return (state / 2147483647 - .5) * .004; };
+  const records = [];
+  CALIBRATION_ORDER.forEach((point, step) => {
+    const [tx, ty] = CALIBRATION_POINTS[point], shift = step < 9 ? 0 : .05;
+    for (let i = 0; i < 6; i++) {
+      const plane = [tx * 300 + noise() * 100, ty * 200 + noise() * 100];
+      const camera = [tx * .4 + noise(), ty * .3 + noise()];
+      const normalized = [tx * .4 + shift + noise(), ty * .3 + shift + noise()];
+      records.push({gaze: plane, time: step * 1000 + i * 110, point, step, inputs: {normalized, camera, plane}});
+    }
+  });
+  const points = CALIBRATION_POINTS.map((target, index) => {
+    const values = records.filter(r => r.point === index);
+    return {target, medians: [0, 1].map(round => [0, 1].map(k => measure.median(values.filter(r => (r.step < 9 ? 0 : 1) === round).map(r => r.gaze[k]))))};
+  });
+  return {screen: [1600, 900], gazeInput: 'plane', points, records};
+}
+const DEFAULT_CURRENT = {gaze_input: 'normalized', click_refit: true, select_method: 'nearest', filter: FILTERS[DEFAULT_FILTER].name};
+
+test('measure recommends the gaze input that holds up between rounds', () => {
+  const logs = [1, 2, 3].map(syntheticLog);
+  const sections = measure.report(logs, [], DEFAULT_CURRENT);
+  const inputs = sections.find(s => s.id === 'inputs');
+  assert.equal(inputs.enough, true);
+  assert.equal(inputs.result.metric, 'between');
+  const row = kind => inputs.result.rows.find(r => r.kind === kind);
+  assert.ok(row('normalized').between > row('plane').between);
+  assert.notEqual(inputs.choice?.gaze_input, 'normalized');
+  assert.ok(inputs.choice);
+});
+
+test('measure waits for enough records before recommending', () => {
+  const sections = measure.report([syntheticLog(4)], [], DEFAULT_CURRENT);
+  for (const section of sections) {
+    assert.equal(section.enough, false);
+    assert.equal(section.choice, null);
+    assert.match(section.need, /더/);
+  }
+});
+
+test('measure keeps the current setting when it is already best', () => {
+  const logs = [1, 2, 3].map(syntheticLog);
+  const first = measure.report(logs, [], DEFAULT_CURRENT).find(s => s.id === 'inputs');
+  const sections = measure.report(logs, [], {...DEFAULT_CURRENT, gaze_input: first.choice.gaze_input});
+  assert.equal(sections.find(s => s.id === 'inputs').choice, null);
+});
+
+test('measure replays clicks in order and leaves settings as they were', () => {
+  const log = syntheticLog(5);
+  const base = log.points.map(p => ({target: p.target, gaze: [0, 1].map(k => (p.medians[0][k] + p.medians[1][k]) / 2)}));
+  const before = SETTINGS.calibration.smoothing;
+  // 화면 오른쪽 아래로 갈수록 실제 시선이 덜 움직인다(보정 뒤 생긴 어긋남). 클릭이 쌓이면 다시 맞춘 쪽이 더 맞아야 한다
+  const clicks = Array.from({length: 40}, (_, i) => {
+    const tx = .1 + (i * 37 % 80) / 100, ty = .1 + (i * 53 % 80) / 100;
+    return {time: i, calibratedAt: 7, gazeInput: 'plane', smoothing: 3, used: true, base, screen: [1600, 900],
+      rect: [tx * 1600 - 20, ty * 900 - 15, 40, 30], input: [tx * 300 * (1 - .15 * tx), ty * 200 * (1 - .15 * ty)]};
+  });
+  const result = measure.replayClicks(clicks);
+  assert.equal(result.clicks, 40);
+  assert.ok(result.refit.median < result.base.median);
+  assert.equal(SETTINGS.calibration.smoothing, before);
+  const section = measure.report([], clicks, {...DEFAULT_CURRENT, click_refit: false}).find(s => s.id === 'clicks');
+  assert.deepEqual(section.choice, {click_refit: true});
+});
+
+test('measure compares selectors and filters on the same records', () => {
+  const logs = [1, 2, 3].map(syntheticLog);
+  const selectors = measure.compareSelectors(logs);
+  assert.equal(selectors.logs, 3);
+  assert.deepEqual(selectors.rows.map(r => r.method), ['nearest', 'bayes']);
+  const filters = measure.compareFilters(logs);
+  assert.equal(filters.rows.length, FILTERS.length);
+  const off = filters.rows.find(r => r.name === '끔');
+  assert.ok(filters.rows.some(r => r.jitter < off.jitter));
+});
+
+test('measure skips broken lines', () => {
+  assert.deepEqual(measure.parseLines('{"a":1}\nnot json\n\n{"b":2}'), [{a: 1}, {b: 2}]);
+});

@@ -38,7 +38,8 @@
   // (GazeTR과 UniGaze는 같은 곳을 봐도 출력 각도가 달라서, 예전 보정 계수를 그대로 쓰면 엉뚱한 곳을 가리킨다)
   const CALIBRATION_METHOD = 'unigaze-points9-720p'; // 카메라 크기가 바뀌면 초점거리 추정이 달라져 예전 보정을 버린다
   // 시선 입력 방식(config.toml [calibration] gaze_input)도 보정 방식에 넣는다: 정규화 각도로 맞춘 계수를 평면 교점에 쓰면 엉뚱한 곳을 가리킨다
-  const calibrationMethod = () => `${CALIBRATION_METHOD}-${gazeInput()}`;
+  // 시선 입력 방식이나 잰 카메라 값(config camera, 서버가 정함)이 바뀌면 시선 값 자체가 달라져서 예전 보정을 버린다
+  const calibrationMethod = () => `${CALIBRATION_METHOD}-${gazeInput()}${CAL.camera && CAL.camera !== 'estimated' ? `-${CAL.camera}` : ''}`;
   let currentContext;
   let running = false, host, shadow, model, calibration, smooth, clicker;
   let selected = null;
@@ -101,7 +102,7 @@
   // 화면 위 실제 크기로 적는다(사이트마다 다른 페이지 확대에 흔들리지 않게). 비교는 core.js sameLayout
   function geometry() { return [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio), screenX, screenY, visualViewport?.scale || 1].join(','); }
   function start(message = {}) {
-    if (message.settings) { configure(message.settings); useSelector(SETTINGS.select.method); }
+    if (message.settings) { configure(message.settings); useSelector(SETTINGS.select.method); useFilter(message.settings.filter); }
     end(); currentContext = message.context; running = true; model = null; resetFilter(); clicker = usesMouth() ? new MouthClick() : new Blink();
     ids = new WeakMap(); idNumber = 0; lastStatus = ''; lastFrame = performance.now();
     layout = geometry();
@@ -291,7 +292,7 @@
     if (Number.isFinite(frame.headRoll)) record.head = [frame.headRoll, frame.headDistance, frame.headPitch, frame.headYaw];
     if (Array.isArray(frame.iris)) record.iris = frame.iris;
     if (Number.isFinite(frame.openness)) record.openness = frame.openness;
-    // 세 가지 시선 입력을 모두 남긴다: scripts/compare_inputs.cjs가 같은 보정 기록으로 방식별 오차를 비교한다
+    // 세 가지 시선 입력을 모두 남긴다: 효과 비교 화면(measure.js)이 같은 보정 기록으로 방식별 오차를 비교한다
     record.inputs = {normalized: frame.gazeNormalized || frame.gaze, camera: frame.gazeCamera, plane: frame.gazePlane};
     if (Array.isArray(frame.faceCenter)) record.face = frame.faceCenter;
   }
@@ -466,7 +467,7 @@
     }
   }
   // 클릭 연속 보정: 작은 요소를 클릭하면 그 순간 시선 입력과 요소 가운데를 보정 표본으로 더해 다시 맞춘다(config [calibration] click_refit).
-  // 켜고 끄는 것과 상관없이 모든 클릭을 logs/clicks.jsonl에 남겨 scripts/replay_clicks.cjs로 켰을 때와 껐을 때를 같은 자료로 비교한다
+  // 켜고 끄는 것과 상관없이 모든 클릭을 logs/clicks.jsonl에 남겨 효과 비교 화면(measure.js)이 켰을 때와 껐을 때를 같은 자료로 비교한다
   function learnFromClick(item, gaze, input) {
     if (!model || !input) return;
     const screen = [innerWidth, innerHeight];
@@ -599,6 +600,13 @@
   }
   function showFilterName() {
     shadow.querySelector('#filter').textContent = `필터: ${filterChoices[filterIndex].name} · F로 변경 · 선택: ${selectors[selectMethod].name} · B로 변경`;
+  }
+  // 효과 비교 화면에서 고른 필터(이름). 목록에 없는 이름이면 지금 필터를 그대로 둔다
+  function useFilter(name) {
+    const index = filterChoices.findIndex(choice => choice.name === name);
+    if (index < 0 || index === filterIndex) return;
+    filterIndex = index;
+    filter = filterChoices[filterIndex].create();
   }
   function nextFilter() {
     filterIndex = (filterIndex + 1) % filterChoices.length;

@@ -98,6 +98,31 @@ class SocketTests(unittest.TestCase):
             self.assertFalse(log_file.exists())
             self.assertFalse((log_file.parent / 'clicks.jsonl').exists())
 
+    def test_logs_are_read_only_by_the_extension(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log_file, click_file = Path(folder) / 'pursuit.jsonl', Path(folder) / 'clicks.jsonl'
+            log_file.write_text('{"records": [], "screen": [10, 10]}\nbroken line\n', encoding='utf-8')
+            click_file.write_text(''.join(f'{{"time": {i}}}\n' for i in range(5)), encoding='utf-8')
+            with patch.object(server, 'LOG_FILE', log_file), patch.object(server, 'CLICK_LOG_FILE', click_file):
+                # 다른 웹페이지(또는 origin 없는 요청)는 시선 기록을 읽지 못한다
+                self.assertEqual(self.client.get('/logs', headers={'origin': 'https://example.com'}).status_code, 403)
+                self.assertEqual(self.client.get('/logs').status_code, 403)
+                data = self.client.get('/logs', headers={'origin': 'chrome-extension://test'}).json()
+        self.assertEqual(data['calibrations'], [{'records': [], 'screen': [10, 10]}])
+        self.assertEqual([c['time'] for c in data['clicks']], list(range(5)))
+        self.assertIn('gaze_input', data['settings']['calibration'])
+        self.assertIn('method', data['settings']['select'])
+
+    def test_settings_name_the_camera_values_in_use(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'camera.json'
+            with patch.dict(server.CONFIG, {'camera_intrinsics': str(path)}):
+                self.assertEqual(server.settings_message()['calibration']['camera'], 'estimated')
+                path.write_text('{}', encoding='utf-8')
+                self.assertTrue(server.settings_message()['calibration']['camera'].startswith('measured-'))
+            # config 값 자체는 바꾸지 않는다
+            self.assertNotIn('camera', server.CONFIG['calibration'])
+
 
 if __name__ == '__main__':
     unittest.main()

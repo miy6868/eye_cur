@@ -8,8 +8,8 @@ os.environ.setdefault('MPLCONFIGDIR', str(Path(__file__).resolve().parents[1] / 
 import cv2
 import numpy as np
 
-from backend.intrinsics import (ROOT, Undistorter, board_image, board_points, calibrate, find_corners, intrinsics_path,
-                                is_new_view, load_intrinsics, scaled_camera)
+from backend.intrinsics import (ROOT, Undistorter, board_image, board_points, calibrate, find_corners, intrinsics_id,
+                                intrinsics_path, is_new_view, load_intrinsics, scaled_camera)
 
 CAMERA = np.array([[1000., 0, 640], [0, 1000., 360], [0, 0, 1]])
 SIZE = (1280, 720)
@@ -38,6 +38,11 @@ class BoardTests(unittest.TestCase):
         self.assertLess(error, .01)
         np.testing.assert_allclose(camera[0, 0], 1000, rtol=.01)
         np.testing.assert_allclose(found[0], -.12, atol=.01)
+        # 칸 크기를 모르고 1로 둬도(자로 재지 않아도) 초점거리·중심·왜곡은 같게 나온다: 칸 크기는 판까지 거리만 바꾼다
+        unit = board_points(10, 7, 1.0)
+        _, same, same_distortion = calibrate([unit] * len(images), images, SIZE)
+        np.testing.assert_allclose(same, camera, rtol=1e-4, atol=1e-3)
+        np.testing.assert_allclose(same_distortion, found, atol=1e-4)
 
     def test_new_view_needs_a_different_position_or_size(self):
         corners = np.array([[[100, 100]], [[200, 100]], [[100, 200]], [[200, 200]]], np.float32)
@@ -50,6 +55,9 @@ class CameraFileTests(unittest.TestCase):
     def test_relative_path_is_from_the_repository(self):
         self.assertEqual(intrinsics_path('camera_intrinsics.json'), ROOT / 'camera_intrinsics.json')
         self.assertIsNone(load_intrinsics(''))
+        # 아직 재지 않아 파일이 없으면 추정값을 쓴다(config 기본값이 파일 이름이라 처음엔 늘 없다)
+        self.assertIsNone(load_intrinsics('no_such_camera_file.json'))
+        self.assertEqual(intrinsics_id('no_such_camera_file.json'), 'estimated')
 
     def test_file_with_bom_is_read(self):
         with tempfile.TemporaryDirectory() as folder:
