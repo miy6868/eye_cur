@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -501,4 +501,30 @@ test('BayesSelector waits among equally close elements and drops vanished ones',
   for (let t = 1000; t < 2000; t += 110) chosen = selector.update([seen('a', 0), seen('b', 60)], t);
   assert.equal(chosen.id, 'a');
   assert.equal(selector.update([seen('b', 60)], 2100), null);
+});
+
+test('weighted FixationFilter leans toward recent points inside a fixation', () => {
+  const plain = new FixationFilter(120, 3, 15), weighted = new FixationFilter(120, 3, 15, true);
+  for (const x of [0, 0, 0, 0, 30, 30]) { plain.update([x, 0]); weighted.update([x, 0]); }
+  // 응시 안에서 30px 옮겼다: 가중 평균이 더 가까이 따라간다
+  assert.equal(plain.update([30, 0])[0], 90 / 7 + 0);
+  assert.ok(weighted.update([30, 0])[0] > 18);
+  // 멀리 뛰는 것은 둘 다 3개 만에 따라간다
+  for (const f of [plain, weighted]) { f.update([500, 0]); f.update([500, 0]); assert.equal(f.update([500, 0])[0], 500); }
+});
+
+test('OneEuroFilter smooths small jitter but follows a fast move', () => {
+  const filter = new OneEuroFilter();
+  let out;
+  for (let i = 0; i < 20; i++) out = filter.update([i % 2 ? 10 : -10, 0], i * 110);
+  assert.ok(Math.abs(out[0]) < 5, `jitter left ${out[0]}`);
+  for (let i = 20; i < 26; i++) out = filter.update([800, 0], i * 110);
+  assert.ok(out[0] > 600, `lag ${out[0]}`);
+  filter.reset();
+  assert.deepEqual(filter.update([3, 4]), [3, 4]);
+});
+
+test('filter list starts at the fixation filter and every entry can be made', () => {
+  assert.equal(FILTERS[DEFAULT_FILTER].name, '응시 고정(120px)');
+  for (const choice of FILTERS) { const f = choice.create(); if (f) assert.equal(f.update([1, 2], 0).length, 2); }
 });

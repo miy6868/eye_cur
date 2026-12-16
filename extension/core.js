@@ -321,8 +321,11 @@
   // 떨림 제거 필터 3: 응시 고정. 눈은 한 곳을 응시하다가 순간적으로 다른 곳으로 뛴다(사카드).
   // 그래서 응시 중에는 많이 평균해 멈춰 있고, 시선이 뛰면 평균을 버리고 바로 따라간다
   class FixationFilter {
-    constructor(radius, jumpCount, maxPoints) {
+    constructor(radius, jumpCount, maxPoints, weighted = false) {
       this.radius = radius;       // 응시 중심에서 이 거리(px) 안의 점은 같은 응시로 본다
+      // true면 최근 점일수록 크게(삼각 가중: 가장 최근 n, 가장 오래된 1) 평균한다. Špakov(ETRA 2012) 비교에서
+      // 삼각 가중 평균이 단순 평균보다 지연이 작으면서 떨림은 비슷했다. 천천히 옮겨 간 시선을 더 빨리 따라간다
+      this.weighted = weighted;
       this.jumpCount = jumpCount; // 멀리 있는 점이 이만큼 연속으로 와야 시선이 옮겨 갔다고 본다
       this.maxPoints = maxPoints; // 응시 하나에서 평균할 최대 점 수
       this.reset();
@@ -345,9 +348,53 @@
       }
       // 오래된 점은 버린다: 천천히 움직이는 시선도 결국 따라가게 한다
       if (this.points.length > this.maxPoints) this.points.shift();
-      return average(this.points);
+      if (!this.weighted) return average(this.points);
+      const total = this.points.length * (this.points.length + 1) / 2;
+      return [0, 1].map(k => this.points.reduce((sum, p, i) => sum + p[k] * (i + 1), 0) / total);
     }
   }
+  // 떨림 제거 필터 4: One Euro(Casiez 2012). 느리게 움직일 때는 많이 거르고(떨림↓), 빨리 움직이면 덜 거른다(지연↓).
+  // 차단 주파수 = minCutoff + beta × 속도(px/s). 시선 값은 초당 약 9번이라 차단 주파수는 4.5Hz보다 낮아야 뜻이 있다.
+  // 조정법(원 저자): beta 0에서 minCutoff를 떨림이 참을 만할 때까지 낮추고, 그다음 빠르게 옮길 때 늦지 않을 만큼 beta를 올린다.
+  // 기본값 0.2Hz, 0.002는 합성 떨림(x 약 38px·y 27px)으로 scripts/compare_filters.cjs를 돌려 고른 것: beta 0.005는 떨림이 거의 그대로 지나갔다(23px)
+  class OneEuroFilter {
+    constructor(minCutoff = .2, beta = .002, dCutoff = 1) {
+      this.minCutoff = minCutoff; this.beta = beta; this.dCutoff = dCutoff;
+      this.reset();
+    }
+    reset() { this.value = null; this.speed = [0, 0]; this.time = null; }
+    // time: ms. 없으면 시선 간격(약 110ms)으로 본다
+    update(point, time) {
+      const dt = this.time === null || !Number.isFinite(time) ? .11 : Math.max((time - this.time) / 1000, .001);
+      this.time = Number.isFinite(time) ? time : null;
+      if (this.value === null) { this.value = [...point]; return [...this.value]; }
+      const alpha = cutoff => 1 / (1 + 1 / (2 * Math.PI * cutoff * dt));
+      const raw = point.map((v, k) => (v - this.value[k]) / dt);
+      const a = alpha(this.dCutoff);
+      this.speed = raw.map((v, k) => a * v + (1 - a) * this.speed[k]);
+      const cutoff = this.minCutoff + this.beta * Math.hypot(...this.speed);
+      const b = alpha(cutoff);
+      this.value = point.map((v, k) => b * v + (1 - b) * this.value[k]);
+      return [...this.value];
+    }
+  }
+  // F 키로 순환하는 떨림 제거 필터. '끔'이면 원본 점을 그대로 쓴다. content.js와 scripts/compare_filters.cjs가 같이 쓴다
+  const FILTERS = [
+    {name: '끔', create: () => null},
+    // 시선 값은 초당 약 9번 온다. 약한 필터(5개, 0.45)는 떨림이 남아서 쓰기 어려워 '강'부터 둔다
+    // 이동평균 N개의 지연 ≈ (N-1)/2개, 지수평균 a의 지연 ≈ (1-a)/a개라서 같은 단계끼리 지연이 비슷하다
+    {name: '이동평균 강(10)', create: () => new MovingAverage(10)},
+    {name: '지수평균 강(0.2)', create: () => new ExponentialSmoothing(0.2)},
+    {name: '이동평균 최강(20)', create: () => new MovingAverage(20)},
+    {name: '지수평균 최강(0.1)', create: () => new ExponentialSmoothing(0.1)},
+    // 응시 중에는 최근 15개(약 1.3초)를 평균하고, 120px 넘게 뛰면 3개(약 0.3초) 만에 따라간다.
+    // 30개였을 때는 덜 떨렸지만(보정 기록의 실제 잡음으로 재 보니 14px) 120px보다 작게 옮긴 시선을 2초 가까이 못 따라갔다.
+    // 15개: 떨림 20px, 작은 이동 1초. 개수가 적을수록 빨리 따라가고 더 떨린다
+    {name: '응시 고정(120px)', create: () => new FixationFilter(120, 3, 15)},
+    {name: '응시 고정 가중(120px)', create: () => new FixationFilter(120, 3, 15, true)},
+    {name: 'One Euro', create: () => new OneEuroFilter()},
+  ];
+  const DEFAULT_FILTER = 5; // 응시 고정으로 시작
   // 점들이 평균 위치에서 얼마나 흩어져 있는지(표준편차, px). 필터 전/후 떨림 비교에 쓴다
   function jitter(points) {
     if (points.length < 2) return 0;
@@ -512,6 +559,6 @@
   function distanceToRect(x, y, rect) {
     return Math.hypot(Math.max(rect[0] - x, 0, x - rect[0] - rect[2]), Math.max(rect[1] - y, 0, y - rect[1] - rect[3]));
   }
-  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
+  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
   if (typeof module !== 'undefined') module.exports = globalThis.GazeCore;
 })();

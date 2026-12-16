@@ -5,7 +5,7 @@
   const CLICK_DRIFT = false;
   // 시연 게임용: 로컬 서버의 /demo 페이지에만 시선 좌표를 넘긴다(다른 사이트는 사용자의 시선 위치를 못 본다)
   const DEMO_PAGE = ['127.0.0.1', 'localhost'].includes(location.hostname) && location.port === '8765' && location.pathname.startsWith('/demo');
-  const {gazeInput, selectGaze, clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+  const {gazeInput, selectGaze, clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
@@ -21,21 +21,9 @@
   }
   useSelector(SETTINGS.select.method);
   let selectSwitches = 0, lastSelectedId = null; // 클릭 사이에 선택이 몇 번 바뀌었는지(클릭 기록용: 적을수록 덜 튄다)
-  // F 키로 순환하는 떨림 제거 필터. '끔'이면 원본 점을 그대로 쓴다
-  const filterChoices = [
-    {name: '끔', create: () => null},
-    // 시선 값은 초당 약 9번 온다. 약한 필터(5개, 0.45)는 떨림이 남아서 쓰기 어려워 '강'부터 둔다
-    // 이동평균 N개의 지연 ≈ (N-1)/2개, 지수평균 a의 지연 ≈ (1-a)/a개라서 같은 단계끼리 지연이 비슷하다
-    {name: '이동평균 강(10)', create: () => new MovingAverage(10)},
-    {name: '지수평균 강(0.2)', create: () => new ExponentialSmoothing(0.2)},
-    {name: '이동평균 최강(20)', create: () => new MovingAverage(20)},
-    {name: '지수평균 최강(0.1)', create: () => new ExponentialSmoothing(0.1)},
-    // 응시 중에는 최근 15개(약 1.3초)를 평균하고, 120px 넘게 뛰면 3개(약 0.3초) 만에 따라간다.
-    // 30개였을 때는 덜 떨렸지만(보정 기록의 실제 잡음으로 재 보니 14px) 120px보다 작게 옮긴 시선을 2초 가까이 못 따라갔다.
-    // 15개: 떨림 20px, 작은 이동 1초. 개수가 적을수록 빨리 따라가고 더 떨린다
-    {name: '응시 고정(120px)', create: () => new FixationFilter(120, 3, 15)},
-  ];
-  let filterIndex = 5; // 응시 고정으로 시작
+  // F 키로 순환하는 떨림 제거 필터(목록과 설명은 core.js FILTERS)
+  const filterChoices = FILTERS;
+  let filterIndex = DEFAULT_FILTER;
   let filter = filterChoices[filterIndex].create();
   let trail = []; // 최근 3초의 {raw, filtered, time}: 떨림 계산과 그래프용
   let lockGaze = null; // 클릭 대상이 고정되는 순간의 예측 위치(px): 클릭이 끝나면 드리프트 보정에 쓴다
@@ -493,7 +481,7 @@
       smoothing: CAL.smoothing, refit: CAL.click_refit, screen, rect: item.rect, predicted: gaze, input: input.gaze, inputs: input.inputs,
       face: input.face, used: !!sample, accepted: result.accepted, baseError: result.before, refitError: result.after,
       heldOutError: result.held, plainError: result.plain,
-      clicks: (model.clicks || []).length, base: model.samples, selectMethod, selectSwitches});
+      clicks: (model.clicks || []).length, base: model.samples, selectMethod, selectSwitches, filter: filterChoices[filterIndex].name});
     selectSwitches = 0;
     if (sample && CAL.click_refit) status(result.accepted ? `클릭 완료 · 보정에 반영(클릭 ${model.clicks.length}개)` : '클릭 완료 · 이번 클릭은 보정에 넣지 않음');
   }
@@ -555,7 +543,7 @@
     if (point.some(v => !Number.isFinite(v) || v < -.1 || v > 1.1)) { resetFilter(); hideCursor(); return; }
     const xy = [point[0] * innerWidth, point[1] * innerHeight];
     // 필터를 끈 상태면 원본 점을 그대로 쓴다. 대상 선택에는 이 필터 결과(smooth)를 쓴다
-    smooth = filter ? filter.update(xy) : xy;
+    smooth = filter ? filter.update(xy, now) : xy;
     showDot('#raw', xy);
     showDot('#cursor', smooth);
     if (DEMO_PAGE) window.postMessage({type: 'eye_cur:gaze', x: smooth[0], y: smooth[1]}, location.origin);
