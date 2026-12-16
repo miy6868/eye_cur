@@ -5,7 +5,7 @@
   const CLICK_DRIFT = false;
   // 시연 게임용: 로컬 서버의 /demo 페이지에만 시선 좌표를 넘긴다(다른 사이트는 사용자의 시선 위치를 못 본다)
   const DEMO_PAGE = ['127.0.0.1', 'localhost'].includes(location.hostname) && location.port === '8765' && location.pathname.startsWith('/demo');
-  const {gazeInput, selectGaze, predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+  const {gazeInput, selectGaze, clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
@@ -31,6 +31,7 @@
   let filter = filterChoices[filterIndex].create();
   let trail = []; // 최근 3초의 {raw, filtered, time}: 떨림 계산과 그래프용
   let lockGaze = null; // 클릭 대상이 고정되는 순간의 예측 위치(px): 클릭이 끝나면 드리프트 보정에 쓴다
+  let lockInput = null; // 같은 순간의 시선 입력(중앙값)과 세 입력·얼굴 위치: 클릭 연속 보정과 클릭 기록에 쓴다
   const GRAPH_MS = 3000;
   const JITTER_MS = 1500;
   // 9점 응시 보정 시간은 config.toml [calibration] (CAL.settle_ms 등). 기본: 점마다 0.8초는 눈이 옮겨 가는 시간이라 버리고, 0.6초 동안 표본을 모은다(0.8초와 정확도가 거의 같았다).
@@ -80,7 +81,7 @@
     return ids.get(element);
   }
   function invalidate() {
-    selected = null; resetFilter(); lockGaze = null;
+    selected = null; resetFilter(); lockGaze = null; lockInput = null;
     clicker?.reset();
     nearest.reset(); // 스크롤·탭 이동 뒤에는 머무름을 처음부터 다시 잰다
     if (shadow) { shadow.querySelector('#target').hidden = true; shadow.querySelector('#timer').hidden = true; }
@@ -273,6 +274,7 @@
       model = fitPoints(calibration.points);
     } catch (error) { calibrationFailed(error.message); return; }
     model.method = calibrationMethod();
+    model.calibratedAt = Date.now(); // 클릭 기록을 어느 보정에서 나왔는지 묶는 번호
     const heads = calibration.log.filter(r => r.head).map(r => r.head);
     if (heads.length) {
       const [roll, distance] = average(heads);
@@ -448,7 +450,7 @@
     if (!document.hasFocus() || document.hidden || !unchanged(item)) {
       invalidate(); status('대상이 바뀌어 클릭을 취소했습니다.'); return;
     }
-    const gaze = lockGaze;
+    const gaze = lockGaze, input = lockInput;
     invalidate();
     if (item.overlay) { item.element.click(); return; }
     if (mode === 'keyboard') resetComposition(); // 페이지를 누르면(추천 목록 등) 입력칸 내용이 바뀔 수 있어 조합을 새로 시작
@@ -459,12 +461,32 @@
     }
     else send({type: 'frameRelay', frameId: item.frameId, request: {type: 'frameClick', id: item.frameItemId}})
       .then(ok => status(ok ? '클릭 완료' : '대상이 바뀌어 클릭을 취소했습니다.'));
+    learnFromClick(item, gaze, input);
     if (CLICK_DRIFT && gaze) {
       // 방금 클릭한 요소를 보고 있었으므로, 그만큼 예측이 어긋났다고 보고 오프셋을 고친다
       model.offset = correctDrift(model.offset, gaze, item.rect, [innerWidth, innerHeight]);
       send({type: 'calibrated', model, layout}); // 다른 탭·다음 실행에서도 고친 값을 쓴다
       showDrift();
     }
+  }
+  // 클릭 연속 보정: 작은 요소를 클릭하면 그 순간 시선 입력과 요소 가운데를 보정 표본으로 더해 다시 맞춘다(config [calibration] click_refit).
+  // 켜고 끄는 것과 상관없이 모든 클릭을 logs/clicks.jsonl에 남겨 scripts/replay_clicks.cjs로 켰을 때와 껐을 때를 같은 자료로 비교한다
+  function learnFromClick(item, gaze, input) {
+    if (!model || !input) return;
+    const screen = [innerWidth, innerHeight];
+    const sample = clickSample(input.gaze, item.rect, screen);
+    const clicks = sample ? [...(model.clicks || []), sample] : (model.clicks || []);
+    let result = {accepted: false};
+    if (sample && CAL.click_refit) result = refitWithClicks(model, clicks);
+    if (result.model) model = result.model;
+    else if (sample) model.clicks = CAL.click_samples > 0 ? clicks.slice(-CAL.click_samples) : [];
+    if (sample) send({type: 'calibrated', model, layout}); // 다른 탭·다음 실행에서도 이어서 쓴다
+    send({type: 'clickLog', time: Date.now(), calibratedAt: model.calibratedAt, method: calibrationMethod(), gazeInput: gazeInput(),
+      smoothing: CAL.smoothing, refit: CAL.click_refit, screen, rect: item.rect, predicted: gaze, input: input.gaze, inputs: input.inputs,
+      face: input.face, used: !!sample, accepted: result.accepted, baseError: result.before, refitError: result.after,
+      heldOutError: result.held, plainError: result.plain,
+      clicks: (model.clicks || []).length, base: model.samples});
+    if (sample && CAL.click_refit) status(result.accepted ? `클릭 완료 · 보정에 반영(클릭 ${model.clicks.length}개)` : '클릭 완료 · 이번 클릭은 보정에 넣지 않음');
   }
   function frame(message) {
     if (!running) return;
@@ -497,6 +519,9 @@
       // 입을 벌리기 시작한 순간(대상 고정) 직전 0.5초의 예측 위치 평균. 입을 벌리는 동안엔 시선이 흔들릴 수 있다
       const recent = trail.filter(p => now - p.time < 500).map(p => p.raw);
       lockGaze = recent.length ? average(recent) : null;
+      const inputs = trail.filter(p => now - p.time < 500 && Array.isArray(p.gaze));
+      lockInput = inputs.length ? {gaze: medianGaze(inputs),
+        inputs: {normalized: message.gazeNormalized || message.gaze, camera: message.gazeCamera, plane: message.gazePlane}, face: message.faceCenter} : null;
     }
     if (clicker.active) {
       scrollVelocity = 0;
@@ -525,7 +550,7 @@
     showDot('#raw', xy);
     showDot('#cursor', smooth);
     if (DEMO_PAGE) window.postMessage({type: 'eye_cur:gaze', x: smooth[0], y: smooth[1]}, location.origin);
-    trail.push({raw: xy, filtered: smooth, time: now});
+    trail.push({raw: xy, filtered: smooth, gaze: message.gaze, time: now});
     trail = trail.filter(p => now - p.time < GRAPH_MS);
     showJitter(now);
     drawGraph(now);

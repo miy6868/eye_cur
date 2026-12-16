@@ -190,12 +190,14 @@ test('navigation reattaches and delayed activation cannot revive the old tab', a
   assert.equal(h.sockets[0].readyState, 3);
 });
 
-test('calibration log from the current page is forwarded to the server', async () => {
+test('calibration and click logs from the current page are forwarded to the server', async () => {
   const h = harness();
   await h.message({type: 'start', tabId: 1, token: 'test'});
   h.sockets[0].open();
   await h.message({type: 'calibrationLog', context: h.current().context, lag: 100}, {tab: {id: 1}});
   assert.equal(h.sockets[0].messages.find(m => m.type === 'calibrationLog').lag, 100);
+  await h.message({type: 'clickLog', context: h.current().context, used: true}, {tab: {id: 1}});
+  assert.equal(h.sockets[0].messages.find(m => m.type === 'clickLog').used, true);
 });
 
 test('screen stays awake while running and is released on stop', async () => {

@@ -5,7 +5,7 @@
   const SETTINGS = {
     click: {mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
     select: {dwell_ms: 300, switch_margin_px: 30},
-    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane'},
+    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06},
     scroll: {band: .25, min_px: 150, max_px: 1200},
     keyboard: {height: 75},
   };
@@ -109,7 +109,10 @@
     // 두 바퀴 값을 평균한다. 한 바퀴에서만 표본을 얻은 점은 그 값만 쓴다
     const samples = points.filter(p => p.medians.length).map(p => ({target: p.target, gaze: average(p.medians)}));
     // 표본이 점 9개뿐이라 fit은 1차 회귀(+ smoothing이면 얇은 판 스플라인)를 쓰고, 점 하나씩 빼고 맞혀 보는 교차 검증 오차를 붙인다
-    return fit(samples);
+    const model = fit(samples);
+    // 클릭 연속 보정(refitWithClicks)이 9점 표본에 클릭 표본을 더해 다시 맞추도록 남긴다
+    model.samples = samples;
+    return model;
   }
   // 입력마다 평균 0, 표준편차 1로 맞춘 뒤 회귀 항을 만든다. 1차: 1, 각 입력. 2차: 거기에 두 입력의 곱을 모두 더한다
   function features(input, mean, scale, degree) {
@@ -191,6 +194,42 @@
     const z = row.slice(1, 3);
     return model.coefficients.map((c, axis) => c.reduce((sum, v, k) => sum + v * row[k], 0) + (model.offset?.[axis] || 0)
       + (model.weights?.[axis].reduce((sum, w, i) => sum + w * bend(z, model.centers[i]), 0) || 0));
+  }
+  // ── 클릭 연속 보정 ──
+  // 작은 요소를 클릭했다면 그 순간 그 요소 가운데쯤을 보고 있었다고 본다. 클릭 하나 → 보정 표본 {gaze, target(화면 비율)}.
+  // 큰 요소(click_max_px 초과)는 어디를 봤는지 몰라 쓰지 않는다. gaze는 대상이 고정되던 순간의 시선 입력
+  function clickSample(gaze, rect, screen, cal = SETTINGS.calibration) {
+    if (!Array.isArray(gaze) || !gaze.every(Number.isFinite)) return null;
+    if (rect[2] > cal.click_max_px || rect[3] > cal.click_max_px) return null;
+    return {gaze, target: [(rect[0] + rect[2] / 2) / screen[0], (rect[1] + rect[3] / 2) / screen[1]]};
+  }
+  // 보정 모델에서 맞춘 값(계수·휘는 항)만 바꾸고 나머지(방식·오차·머리 상태 등)는 그대로 둔다
+  const FIT_KEYS = ['mean', 'scale', 'coefficients', 'degree', 'penalty', 'centers', 'weights', 'smoothing'];
+  // 9점 표본 + 최근 클릭 표본(최대 click_samples개, 오래된 것부터 잊는다)으로 다시 맞춘다.
+  // fit()은 표본 16개부터 2차 회귀로 넘어가므로 9점 보정과 같은 스플라인(또는 1차)을 직접 쓴다.
+  // 받아들이는 조건 두 가지(아니면 9점 모델로 돌아간다):
+  // 1. 클릭 하나씩 빼고 다시 맞춰 뺀 클릭을 맞혀 본 오차가 9점 모델의 클릭 오차보다 작다(클릭끼리 서로 맞는지)
+  // 2. 원래 9점 오차가 click_guard(화면 비율)보다 더 커지지 않는다(잘못 누른 클릭이 보정을 망치지 않게)
+  function refitWithClicks(model, clicks, cal = SETTINGS.calibration) {
+    const base = model.samples;
+    if (!Array.isArray(base) || base.length < 9) return {model, accepted: false};
+    const recent = cal.click_samples > 0 ? clicks.slice(-cal.click_samples) : [];
+    const train = samples => cal.smoothing > 0 ? spline(samples, cal.smoothing) : regression(samples, 1);
+    const baseOnly = train(base);
+    const before = rms(baseOnly, base);
+    let next = null, after = Infinity, held = Infinity, plain = Infinity;
+    if (recent.length >= 2) {
+      try {
+        next = train([...base, ...recent]); after = rms(next, base);
+        plain = rms(baseOnly, recent);
+        held = Math.sqrt(recent.reduce((sum, c, i) => sum + rms(train([...base, ...recent.filter((_, j) => j !== i)]), [c]) ** 2, 0) / recent.length);
+      } catch { next = null; }
+    }
+    const accepted = next !== null && held < plain && after <= before + cal.click_guard;
+    const chosen = accepted ? next : baseOnly;
+    const result = {...model, clicks: recent};
+    for (const key of FIT_KEYS) { if (key in chosen) result[key] = chosen[key]; else delete result[key]; }
+    return {model: result, accepted, before, after, held, plain};
   }
   class Blink {
     constructor() { this.reset(); this.cooldown = 0; }
@@ -412,6 +451,6 @@
   function distanceToRect(x, y, rect) {
     return Math.hypot(Math.max(rect[0] - x, 0, x - rect[0] - rect[2]), Math.max(rect[1] - y, 0, y - rect[1] - rect[3]));
   }
-  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, fit, predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
+  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
   if (typeof module !== 'undefined') module.exports = globalThis.GazeCore;
 })();

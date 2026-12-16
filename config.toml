@@ -16,7 +16,7 @@ gaze_int8 = true
 # 측정한 카메라 내부 파라미터 JSON 파일 경로(camera_matrix, dist_coefficients). 비우면 추정값을 쓴다
 camera_intrinsics = ""
 
-# true: 보정할 때마다 시선 값·점 위치·오차를 logs/pursuit.jsonl에 한 줄씩 쌓는다(카메라 영상은 없음). 보정 분석용. false면 저장하지 않는다
+# true: 보정할 때마다 시선 값·점 위치·오차를 logs/pursuit.jsonl에, 클릭마다 시선 값·요소 위치를 logs/clicks.jsonl에 한 줄씩 쌓는다(카메라 영상은 없음). 분석용. false면 저장하지 않는다
 save_calibration_log = true
 
 # ── 아래 [mouth]·[eyes]는 서버가 쓰고, [click]부터는 서버가 확장에 보낸다 ──
@@ -65,6 +65,12 @@ smoothing = 3      # 보정 곡선의 평활(얇은 판 스플라인). 작을수
 #   "normalized" = UniGaze 출력 그대로(예전 방식)
 # 보정 기록에는 셋이 모두 남아서 scripts/compare_inputs.cjs로 같은 기록에서 비교할 수 있다
 gaze_input = "plane"
+# 클릭 연속 보정: 작은 요소를 클릭하면 그 순간 시선과 요소 가운데를 보정 표본으로 더해 다시 맞춘다(쓰는 동안 밀리는 시선을 따라간다)
+# 켜든 끄든 클릭마다 logs/clicks.jsonl에 남고(save_calibration_log = true일 때), scripts/replay_clicks.cjs로 켰을 때와 껐을 때 오차를 같은 기록에서 비교한다
+click_refit = true
+click_samples = 20     # 최근 클릭 몇 개까지 쓸지(오래된 것부터 잊는다)
+click_max_px = 200     # 가로·세로가 이보다 큰 요소는 어디를 봤는지 몰라 쓰지 않는다
+click_guard = 0.06     # 다시 맞춘 뒤 원래 9점 오차가 이만큼(화면 비율) 넘게 커지면 받아들이지 않는다
 [scroll]
 band = 0.25    # 화면 위·아래 이 비율 안을 보면 스크롤
 min_px = 150   # 띠 안쪽 끝의 속도(초당 px)

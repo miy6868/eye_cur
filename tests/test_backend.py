@@ -65,16 +65,18 @@ class SocketTests(unittest.TestCase):
             with patch.object(server, 'WORDS_FILE', Path(directory) / 'none.txt'):
                 self.assertEqual(server.my_words(), [])
 
-    def send_calibration_log(self, log_file, save):
+    def send_calibration_log(self, log_file, save, click_file=None):
         class FakeTracker:
             def read(self): return {'type': 'frame', 'valid': False, 'time': 10}
             def close(self): pass
-        with patch.object(server, 'LOG_FILE', log_file), patch.dict(server.CONFIG, {'save_calibration_log': save}), \
+        click_file = click_file or log_file.with_name('clicks.jsonl')
+        with patch.object(server, 'LOG_FILE', log_file), patch.object(server, 'CLICK_LOG_FILE', click_file), patch.dict(server.CONFIG, {'save_calibration_log': save}), \
              patch.dict('sys.modules', {'backend.tracker': SimpleNamespace(Tracker=FakeTracker)}):
             with self.client.websocket_connect('/ws', headers={'origin': 'chrome-extension://test'}) as ws:
                 ws.send_json({'token': server.TOKEN})
                 ws.receive_json(); ws.receive_json(); ws.receive_json()
                 ws.send_json({'type': 'calibrationLog', 'lag': 100})
+                ws.send_json({'type': 'clickLog', 'used': True})
                 ws.send_json({'type': 'stop'})
                 with self.assertRaises(WebSocketDisconnect):
                     while True: ws.receive_json()
@@ -86,12 +88,15 @@ class SocketTests(unittest.TestCase):
             saved = json.loads(log_file.read_text(encoding='utf-8'))
             self.assertEqual(saved['lag'], 100)
             self.assertIn('savedAt', saved)
+            click = json.loads((log_file.parent / 'clicks.jsonl').read_text(encoding='utf-8'))
+            self.assertTrue(click['used'])
 
     def test_calibration_log_is_not_saved_when_turned_off(self):
         with tempfile.TemporaryDirectory() as folder:
             log_file = Path(folder) / 'logs' / 'pursuit.jsonl'
             self.send_calibration_log(log_file, False)
             self.assertFalse(log_file.exists())
+            self.assertFalse((log_file.parent / 'clicks.jsonl').exists())
 
 
 if __name__ == '__main__':

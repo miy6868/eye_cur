@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {GAZE_INPUTS, gazeInput, selectGaze, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -413,4 +413,53 @@ test('gazeInput falls back to normalized for an unknown setting', () => {
   assert.equal(gazeInput(), 'normalized');
   SETTINGS.calibration.gaze_input = saved;
   assert.deepEqual(Object.keys(GAZE_INPUTS), ['normalized', 'camera', 'plane']);
+});
+
+// 9점 보정 뒤 시선 값이 통째로 밀린 상황: 클릭 표본이 밀린 만큼을 배운다
+function driftFixture() {
+  const map = ([x, y]) => [x * .6 - .3, y * .4 - .2];
+  const points = CALIBRATION_POINTS.map(target => ({target, medians: [map(target)]}));
+  const model = fitPoints(points);
+  const shifted = target => map(target).map((v, k) => v + [.04, -.03][k]);
+  return {model, shifted};
+}
+
+test('clickSample uses the element center and skips large elements', () => {
+  assert.deepEqual(clickSample([.1, .2], [90, 40, 20, 20], [1000, 500]).target, [.1, .1]);
+  assert.equal(clickSample([.1, .2], [0, 0, 600, 20], [1000, 500]), null);
+  assert.equal(clickSample(null, [90, 40, 20, 20], [1000, 500]), null);
+});
+
+test('click refit learns a drift the 9-point calibration did not see', () => {
+  const {model, shifted} = driftFixture();
+  const targets = [[.3, .3], [.7, .3], [.5, .6], [.2, .8], [.8, .8], [.4, .2], [.6, .7], [.3, .5]];
+  const clicks = targets.map(target => ({gaze: shifted(target), target}));
+  const {model: next, accepted} = refitWithClicks(model, clicks);
+  assert.equal(accepted, true);
+  const error = m => Math.hypot(...predict(m, shifted([.55, .45])).map((v, k) => v - [.55, .45][k]));
+  assert.ok(error(next) < error(model) / 2, `${error(next)} vs ${error(model)}`);
+  // 보정 방식·저장된 9점 표본은 그대로, 맞춘 값만 바뀐다
+  assert.equal(next.samples, model.samples);
+  assert.equal(next.clicks.length, clicks.length);
+});
+
+test('click refit falls back to the 9-point model when clicks contradict it', () => {
+  const {model} = driftFixture();
+  // 엉뚱한 곳을 보며 누른 클릭들: 9점을 크게 틀리게 만들면 받아들이지 않는다
+  const clicks = [[.1, .1], [.9, .9], [.9, .1], [.1, .9], [.5, .5]].map(target => ({gaze: [.3 - target[0] * .6, .2 - target[1] * .4], target}));
+  const result = refitWithClicks(model, clicks);
+  assert.equal(result.accepted, false);
+  assert.ok(result.after > result.before);
+  assert.deepEqual(predict(result.model, [0, 0]), predict(model, [0, 0]));
+});
+
+test('click refit keeps only the last click_samples clicks', () => {
+  const {model, shifted} = driftFixture();
+  const saved = SETTINGS.calibration.click_samples;
+  SETTINGS.calibration.click_samples = 3;
+  const clicks = [[.3, .3], [.7, .3], [.5, .6], [.2, .8], [.8, .8]].map(target => ({gaze: shifted(target), target}));
+  assert.equal(refitWithClicks(model, clicks).model.clicks.length, 3);
+  SETTINGS.calibration.click_samples = 0;
+  assert.equal(refitWithClicks(model, clicks).model.clicks.length, 0);
+  SETTINGS.calibration.click_samples = saved;
 });

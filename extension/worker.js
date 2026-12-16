@@ -223,7 +223,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     chrome.tabs.update(message.tabId, {active: true}).then(() => reply(true), () => reply(false));
     return true;
   }
-  if (message.type === 'calibrationLog' && connection?.readyState === WebSocket.OPEN) {
+  // 보정 기록과 클릭 기록은 서버가 logs/에 저장한다
+  if (['calibrationLog', 'clickLog'].includes(message.type) && connection?.readyState === WebSocket.OPEN) {
     connection.send(JSON.stringify(message)); return;
   }
   if (message.type === 'uiStatus') status = message.message;

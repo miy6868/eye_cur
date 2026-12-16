@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 runtime_path = ROOT / "runtime.json"
 # 보정 분석용 기록. 한 줄에 보정 한 번 (시선 값·점 위치·검증 결과, 카메라 이미지는 없음)
 LOG_FILE = ROOT / "logs" / "pursuit.jsonl"
+CLICK_LOG_FILE = ROOT / "logs" / "clicks.jsonl"  # 클릭마다 한 줄: 클릭 연속 보정 비교용
 # 사용자가 직접 넣는 키보드 추천 단어. 한 줄에 하나, #부터는 설명
 WORDS_FILE = ROOT / "my_words.txt"
 if runtime_path.exists():
@@ -104,15 +105,17 @@ async def socket(ws: WebSocket):
         frame_task = asyncio.create_task(frames())
         while True:
             message = await ws.receive_json()
-            if message.get("type") == "calibrationLog":
+            if message.get("type") in ("calibrationLog", "clickLog"):
                 if not CONFIG.get("save_calibration_log", True):
                     continue  # config.toml save_calibration_log = false
-                LOG_FILE.parent.mkdir(exist_ok=True)
+                path = LOG_FILE if message["type"] == "calibrationLog" else CLICK_LOG_FILE
+                path.parent.mkdir(exist_ok=True)
                 message["savedAt"] = time.time()
-                with open(LOG_FILE, "a", encoding="utf-8") as file:
+                with open(path, "a", encoding="utf-8") as file:
                     file.write(json.dumps(message, ensure_ascii=False) + "\n")
-                # 서버 터미널에서 저장됐는지 바로 확인할 수 있게 한 줄 남긴다
-                print(f"보정 기록 저장: {LOG_FILE} · 점 오차 {message.get('errorPixels')}px", flush=True)
+                # 서버 터미널에서 저장됐는지 바로 확인할 수 있게 한 줄 남긴다(클릭은 자주라서 조용히)
+                if message["type"] == "calibrationLog":
+                    print(f"보정 기록 저장: {LOG_FILE} · 점 오차 {message.get('errorPixels')}px", flush=True)
             elif message.get("type") == "stop":
                 break
     except WebSocketDisconnect:
