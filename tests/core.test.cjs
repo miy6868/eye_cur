@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {GAZE_INPUTS, gazeInput, selectGaze, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -392,4 +392,25 @@ test('rate meter counts events per second over its window and decays to zero', (
   assert.equal(rate.value(1000), 10);
   // 오래된 것은 창 밖으로 빠진다: 3000ms에는 1000ms 하나만 남아 0
   assert.equal(rate.value(3000), 0);
+});
+
+test('selectGaze swaps in the chosen gaze input and keeps the normalized one', () => {
+  const frame = {valid: true, gaze: [.1, .2], gazeCamera: [.3, .4], gazePlane: [12, -30]};
+  assert.deepEqual(selectGaze(frame, 'plane').gaze, [12, -30]);
+  assert.deepEqual(selectGaze(frame, 'plane').gazeNormalized, [.1, .2]);
+  assert.deepEqual(selectGaze(frame, 'camera').gaze, [.3, .4]);
+  assert.equal(selectGaze(frame, 'normalized'), frame);
+  // 고른 입력이 없으면(시선이 화면 쪽을 안 볼 때) 이번 프레임은 시선 없음으로 본다
+  assert.equal(selectGaze({valid: true, gaze: [.1, .2]}, 'plane').gaze, undefined);
+  assert.equal(selectGaze({valid: true}, 'plane').gaze, undefined);
+});
+
+test('gazeInput falls back to normalized for an unknown setting', () => {
+  const saved = SETTINGS.calibration.gaze_input;
+  SETTINGS.calibration.gaze_input = 'plane';
+  assert.equal(gazeInput(), 'plane');
+  SETTINGS.calibration.gaze_input = 'wrong';
+  assert.equal(gazeInput(), 'normalized');
+  SETTINGS.calibration.gaze_input = saved;
+  assert.deepEqual(Object.keys(GAZE_INPUTS), ['normalized', 'camera', 'plane']);
 });

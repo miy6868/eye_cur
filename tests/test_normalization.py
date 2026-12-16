@@ -8,6 +8,7 @@ import numpy as np
 from unittest.mock import patch
 
 from backend.config import CONFIG
+from backend.gaze_geometry import gaze_inputs, vector_to_yaw_pitch
 from backend.tracker import FACE_3D, FACE_IDS, face_tensor, face_warp, iris_offset, thread_count
 
 
@@ -92,3 +93,19 @@ class UniGazeInputTests(unittest.TestCase):
                 self.assertEqual(thread_count(), 8)
         with patch.dict(CONFIG, {'cpu_threads': 3}):
             self.assertEqual(thread_count(), 3)
+
+
+class DenormalizationTests(unittest.TestCase):
+    fixture = NormalizationTests.fixture
+    def test_plane_point_from_face_warp_ignores_head_pose(self):
+        # 카메라 평면의 같은 점(화면 위 한 점 대신)을 보면, 머리 자세가 달라도 gazePlane이 그 점이어야 한다
+        target = np.array([-40., 90., 0.])
+        for pose in ([0, 0, 0], [.08, -.15, .1], [-.1, .12, -.2]):
+            points, camera, center = self.fixture(pose)
+            _, head = face_warp(points, camera, np.zeros(5))
+            rotation = np.array(head["normRotation"]).reshape(3, 3)
+            # UniGaze 규약: 벡터는 실제 시선(얼굴→목표)의 반대. 정규화 공간으로 옮겨 [yaw, pitch]로 만든다
+            vector = -(target - center); vector /= np.linalg.norm(vector)
+            gaze = vector_to_yaw_pitch(rotation @ vector)
+            inputs = gaze_inputs(gaze, head)
+            np.testing.assert_allclose(inputs["gazePlane"], target[:2], atol=1.5)

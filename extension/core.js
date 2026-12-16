@@ -5,7 +5,7 @@
   const SETTINGS = {
     click: {mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
     select: {dwell_ms: 300, switch_margin_px: 30},
-    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3},
+    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane'},
     scroll: {band: .25, min_px: 150, max_px: 1200},
     keyboard: {height: 75},
   };
@@ -62,6 +62,21 @@
       }
     }
     return a.map(row => row[a.length]);
+  }
+  // 보정 회귀에 넣을 시선 값(config.toml [calibration] gaze_input) → 서버 frame 필드.
+  // normalized: UniGaze 출력 그대로(정규화 공간 각도, 예전 방식), camera: 카메라 기준으로 되돌린 각도,
+  // plane: 얼굴 중심에서 나간 시선이 카메라 평면과 만나는 점(mm). 머리가 옮겨 가도 같은 화면 점이면 같은 값이다
+  const GAZE_INPUTS = {normalized: 'gaze', camera: 'gazeCamera', plane: 'gazePlane'};
+  function gazeInput() { return GAZE_INPUTS[SETTINGS.calibration.gaze_input] ? SETTINGS.calibration.gaze_input : 'normalized'; }
+  // 프레임의 gaze를 고른 입력으로 바꾼다. 원래 값은 gazeNormalized에 남긴다.
+  // 고른 값이 없는 프레임(옛 서버, 교점 없음)은 시선이 없는 프레임으로 다룬다: 방식이 섞이면 보정이 틀어진다
+  function selectGaze(frame, kind = gazeInput()) {
+    if (!Array.isArray(frame?.gaze) || kind === 'normalized') return frame;
+    const value = frame[GAZE_INPUTS[kind]];
+    const chosen = {...frame, gazeNormalized: frame.gaze};
+    if (Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)) chosen.gaze = value;
+    else delete chosen.gaze;
+    return chosen;
   }
   // 프레임 하나를 기록 {gaze, time}으로 바꾼다. gaze는 시선 모델(UniGaze)의 [좌우, 위아래] 각도 2개, time은 점이 나타난 뒤 촬영까지(ms). 쓸 수 없으면 null
   function gazeRecord(frame, now, shownAt) {
@@ -397,6 +412,6 @@
   function distanceToRect(x, y, rect) {
     return Math.hypot(Math.max(rect[0] - x, 0, x - rect[0] - rect[2]), Math.max(rect[1] - y, 0, y - rect[1] - rect[3]));
   }
-  globalThis.GazeCore = {fit, predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
+  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, fit, predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
   if (typeof module !== 'undefined') module.exports = globalThis.GazeCore;
 })();

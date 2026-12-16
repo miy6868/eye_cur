@@ -14,6 +14,7 @@ import onnxruntime as ort
 ROOT = Path(__file__).resolve().parents[1]
 from backend.camera import LatestCamera
 from backend.config import CONFIG
+from backend.gaze_geometry import gaze_inputs
 from backend.gestures import EyeState, MouthState, mouth_ratio
 
 # UniGaze는 ImageNet 사진의 채널별 평균·표준편차(RGB 순서)로 정규화한 얼굴로 학습했다
@@ -105,7 +106,11 @@ def face_warp(points, camera, distortion):
     head = {"headRoll": round(float(np.degrees(np.arctan2(head_x[1], head_x[0]))), 1),
             "headDistance": round(float(distance)),
             "headPitch": round(float(np.degrees(np.arctan2(face_dir[1], -face_dir[2]))), 1),
-            "headYaw": round(float(np.degrees(np.arctan2(face_dir[0], -face_dir[2]))), 1)}
+            "headYaw": round(float(np.degrees(np.arctan2(face_dir[0], -face_dir[2]))), 1),
+            # 시선을 카메라 기준으로 되돌릴 때 쓰는 정규화 회전(행 = right, down, forward)과 얼굴 중심(카메라 기준 mm).
+            # 보정 기록에도 남아서, 나중에 같은 기록으로 시선 입력 방식(정규화/카메라/평면)을 비교할 수 있다
+            "normRotation": [round(float(v), 5) for v in transform.reshape(-1)],
+            "faceCenter": [round(float(v), 1) for v in center]}
     return warp, head
 
 
@@ -273,7 +278,7 @@ class Tracker:
                 age = round(time.monotonic() * 1000) - gaze_stamp
                 if gaze_stamp >= self.gaze_blocked_until and age <= 500:
                     payload.update(gaze=gaze, gazeTime=gaze_stamp, captureAgeMs=age, inferenceMs=duration,
-                                   **self.gaze_head)
+                                   **self.gaze_head, **gaze_inputs(gaze, self.gaze_head))
             except Exception:
                 payload["gazeError"] = "시선 추론 실패 · 눈 상태 추적은 계속합니다."
             self.gaze_future = None

@@ -5,7 +5,7 @@
   const CLICK_DRIFT = false;
   // 시연 게임용: 로컬 서버의 /demo 페이지에만 시선 좌표를 넘긴다(다른 사이트는 사용자의 시선 위치를 못 본다)
   const DEMO_PAGE = ['127.0.0.1', 'localhost'].includes(location.hostname) && location.port === '8765' && location.pathname.startsWith('/demo');
-  const {predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+  const {gazeInput, selectGaze, predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
@@ -40,6 +40,8 @@
   // 저장된 보정이 어떤 시선 모델·방식으로 만들어졌는지 표시: 둘 중 하나라도 바뀌면 예전 보정은 이어 쓰지 않고 다시 보정한다
   // (GazeTR과 UniGaze는 같은 곳을 봐도 출력 각도가 달라서, 예전 보정 계수를 그대로 쓰면 엉뚱한 곳을 가리킨다)
   const CALIBRATION_METHOD = 'unigaze-points9-720p'; // 카메라 크기가 바뀌면 초점거리 추정이 달라져 예전 보정을 버린다
+  // 시선 입력 방식(config.toml [calibration] gaze_input)도 보정 방식에 넣는다: 정규화 각도로 맞춘 계수를 평면 교점에 쓰면 엉뚱한 곳을 가리킨다
+  const calibrationMethod = () => `${CALIBRATION_METHOD}-${gazeInput()}`;
   let currentContext;
   let running = false, host, shadow, model, calibration, smooth, clicker;
   let selected = null;
@@ -109,7 +111,7 @@
     const saved = message.calibration;
     // 같은 창 배치에서 지금 방식으로 만든 보정만 이어서 쓴다. 평활(smoothing)은 비교하지 않는다:
     // 확장을 새로고침하기 전부터 열린 탭에는 옛 core.js가 남아 값이 달라서 탭을 오갈 때마다 보정을 다시 했다. 바꾼 평활은 다음 보정부터 쓴다
-    if (sameLayout(saved?.layout, layout) && saved.model?.method === CALIBRATION_METHOD) model = saved.model;
+    if (sameLayout(saved?.layout, layout) && saved.model?.method === calibrationMethod()) model = saved.model;
     else if (saved) send({type: 'calibrationInvalid'});
     // 클릭 보정을 껐으면 예전에 저장된 오프셋도 쓰지 않는다
     if (model && !CLICK_DRIFT) delete model.offset;
@@ -270,7 +272,7 @@
     try {
       model = fitPoints(calibration.points);
     } catch (error) { calibrationFailed(error.message); return; }
-    model.method = CALIBRATION_METHOD;
+    model.method = calibrationMethod();
     const heads = calibration.log.filter(r => r.head).map(r => r.head);
     if (heads.length) {
       const [roll, distance] = average(heads);
@@ -291,6 +293,9 @@
     if (Number.isFinite(frame.headRoll)) record.head = [frame.headRoll, frame.headDistance, frame.headPitch, frame.headYaw];
     if (Array.isArray(frame.iris)) record.iris = frame.iris;
     if (Number.isFinite(frame.openness)) record.openness = frame.openness;
+    // 세 가지 시선 입력을 모두 남긴다: scripts/compare_inputs.cjs가 같은 보정 기록으로 방식별 오차를 비교한다
+    record.inputs = {normalized: frame.gazeNormalized || frame.gaze, camera: frame.gazeCamera, plane: frame.gazePlane};
+    if (Array.isArray(frame.faceCenter)) record.face = frame.faceCenter;
   }
   // 오차를 계산하고 기록을 서버에 보낸 뒤, 쓸지 말지 정한다
   function judge() {
@@ -299,7 +304,7 @@
     // 화면 비율 단위 오차를 픽셀로 대략 바꾼다 (가로·세로 오차가 비슷하다고 본다)
     const pixelRms = Math.round(rms * Math.hypot(innerWidth, innerHeight) / Math.SQRT2);
     // 나중에 회귀·입력을 바꿨을 때 같은 자료로 비교할 수 있도록 원래 값을 모두 남긴다
-    send({type: 'calibrationLog', screen: [innerWidth, innerHeight], method: CALIBRATION_METHOD, smoothing: CAL.smoothing,
+    send({type: 'calibrationLog', screen: [innerWidth, innerHeight], method: calibrationMethod(), gazeInput: gazeInput(), smoothing: CAL.smoothing,
       crossError: rms, errorPixels: pixelRms, points: calibration.points, records: calibration.log});
     if (!Number.isFinite(rms)) { calibrationFailed('시선 좌표 계산에 실패했습니다. 다시 보정해 주세요.'); return; }
     if (rms > CAL.max_error) {
@@ -463,6 +468,7 @@
   }
   function frame(message) {
     if (!running) return;
+    message = selectGaze(message); // 보정·예측에 쓸 시선 입력으로 바꾼다(config.toml [calibration] gaze_input)
     const now = performance.now(); lastFrame = now;
     shadow.querySelector('#eyes').textContent = !message.valid ? '눈 추적 끊김' : message.eyesReady === false ? '눈 뜬 상태 학습 중' : message.closed ? '양눈 감음' : message.closing ? '눈 감는 중' : '눈 뜸';
     if (Number.isFinite(message.openness)) shadow.querySelector('#eyes').textContent += ` · 눈 열림 ${Math.round(message.openness * 100)}%`;
