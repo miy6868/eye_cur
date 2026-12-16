@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, predictFrame, POSE_STEPS, poseSamples, fitPose, fitPoseRecords, posePredict, halfFolds, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -160,18 +160,6 @@ test('saved calibration survives page zoom but not a moved or resized window', (
   // 예전 형식(devicePixelRatio를 따로 적던 6칸)은 버리고 새로 보정한다
   assert.ok(!sameLayout('1592,777,0,0,1,1', '1592,777,0,0,1'));
   assert.ok(!sameLayout(undefined, '1592,777,0,0,1'));
-});
-
-test('a click moves the offset halfway toward the clicked element center', () => {
-  // 요소 가운데 (500, 300), 예측 (460, 360): 가로 +40px, 세로 -60px 차이의 절반만큼
-  const offset = correctDrift(undefined, [460, 360], [450, 280, 100, 40], [1000, 600]);
-  assert.ok(Math.abs(offset[0] - .02) < 1e-9 && Math.abs(offset[1] + .05) < 1e-9);
-  // 이어서 다시 고치면 기존 오프셋에 더해진다
-  assert.ok(Math.abs(correctDrift(offset, [460, 360], [450, 280, 100, 40], [1000, 600])[0] - .04) < 1e-9);
-  // 가로로 긴 링크(300px)는 어디를 봤는지 몰라 가로는 그대로, 세로만 고친다
-  const wide = correctDrift([0, 0], [460, 360], [350, 280, 300, 40], [1000, 600]);
-  assert.equal(wide[0], 0);
-  assert.ok(Math.abs(wide[1] + .05) < 1e-9);
 });
 
 test('eye size warning uses the openness range seen during calibration', () => {
@@ -415,55 +403,6 @@ test('gazeInput falls back to normalized for an unknown setting', () => {
   assert.deepEqual(Object.keys(GAZE_INPUTS), ['normalized', 'camera', 'plane']);
 });
 
-// 9점 보정 뒤 시선 값이 통째로 밀린 상황: 클릭 표본이 밀린 만큼을 배운다
-function driftFixture() {
-  const map = ([x, y]) => [x * .6 - .3, y * .4 - .2];
-  const points = CALIBRATION_POINTS.map(target => ({target, medians: [map(target)]}));
-  const model = fitPoints(points);
-  const shifted = target => map(target).map((v, k) => v + [.04, -.03][k]);
-  return {model, shifted};
-}
-
-test('clickSample uses the element center and skips large elements', () => {
-  assert.deepEqual(clickSample([.1, .2], [90, 40, 20, 20], [1000, 500]).target, [.1, .1]);
-  assert.equal(clickSample([.1, .2], [0, 0, 600, 20], [1000, 500]), null);
-  assert.equal(clickSample(null, [90, 40, 20, 20], [1000, 500]), null);
-});
-
-test('click refit learns a drift the 9-point calibration did not see', () => {
-  const {model, shifted} = driftFixture();
-  const targets = [[.3, .3], [.7, .3], [.5, .6], [.2, .8], [.8, .8], [.4, .2], [.6, .7], [.3, .5]];
-  const clicks = targets.map(target => ({gaze: shifted(target), target}));
-  const {model: next, accepted} = refitWithClicks(model, clicks);
-  assert.equal(accepted, true);
-  const error = m => Math.hypot(...predict(m, shifted([.55, .45])).map((v, k) => v - [.55, .45][k]));
-  assert.ok(error(next) < error(model) / 2, `${error(next)} vs ${error(model)}`);
-  // 보정 방식·저장된 9점 표본은 그대로, 맞춘 값만 바뀐다
-  assert.equal(next.samples, model.samples);
-  assert.equal(next.clicks.length, clicks.length);
-});
-
-test('click refit falls back to the 9-point model when clicks contradict it', () => {
-  const {model} = driftFixture();
-  // 엉뚱한 곳을 보며 누른 클릭들: 9점을 크게 틀리게 만들면 받아들이지 않는다
-  const clicks = [[.1, .1], [.9, .9], [.9, .1], [.1, .9], [.5, .5]].map(target => ({gaze: [.3 - target[0] * .6, .2 - target[1] * .4], target}));
-  const result = refitWithClicks(model, clicks);
-  assert.equal(result.accepted, false);
-  assert.ok(result.after > result.before);
-  assert.deepEqual(predict(result.model, [0, 0]), predict(model, [0, 0]));
-});
-
-test('click refit keeps only the last click_samples clicks', () => {
-  const {model, shifted} = driftFixture();
-  const saved = SETTINGS.calibration.click_samples;
-  SETTINGS.calibration.click_samples = 3;
-  const clicks = [[.3, .3], [.7, .3], [.5, .6], [.2, .8], [.8, .8]].map(target => ({gaze: shifted(target), target}));
-  assert.equal(refitWithClicks(model, clicks).model.clicks.length, 3);
-  SETTINGS.calibration.click_samples = 0;
-  assert.equal(refitWithClicks(model, clicks).model.clicks.length, 0);
-  SETTINGS.calibration.click_samples = saved;
-});
-
 const seen = (id, distance) => ({id, distance, rect: [0, 0, 20, 20]});
 
 test('BayesSelector picks the element looked at after enough evidence', () => {
@@ -551,7 +490,7 @@ function syntheticLog(seed = 1) {
   });
   return {screen: [1600, 900], gazeInput: 'plane', points, records};
 }
-const DEFAULT_CURRENT = {gaze_input: 'normalized', click_refit: true, select_method: 'nearest', filter: FILTERS[DEFAULT_FILTER].name};
+const DEFAULT_CURRENT = {gaze_input: 'normalized', model: 'pose', select_method: 'nearest', filter: FILTERS[DEFAULT_FILTER].name};
 
 test('measure recommends the gaze input that holds up between rounds', () => {
   const logs = [1, 2, 3].map(syntheticLog);
@@ -581,24 +520,6 @@ test('measure keeps the current setting when it is already best', () => {
   assert.equal(sections.find(s => s.id === 'inputs').choice, null);
 });
 
-test('measure replays clicks in order and leaves settings as they were', () => {
-  const log = syntheticLog(5);
-  const base = log.points.map(p => ({target: p.target, gaze: [0, 1].map(k => (p.medians[0][k] + p.medians[1][k]) / 2)}));
-  const before = SETTINGS.calibration.smoothing;
-  // 화면 오른쪽 아래로 갈수록 실제 시선이 덜 움직인다(보정 뒤 생긴 어긋남). 클릭이 쌓이면 다시 맞춘 쪽이 더 맞아야 한다
-  const clicks = Array.from({length: 40}, (_, i) => {
-    const tx = .1 + (i * 37 % 80) / 100, ty = .1 + (i * 53 % 80) / 100;
-    return {time: i, calibratedAt: 7, gazeInput: 'plane', smoothing: 3, used: true, base, screen: [1600, 900],
-      rect: [tx * 1600 - 20, ty * 900 - 15, 40, 30], input: [tx * 300 * (1 - .15 * tx), ty * 200 * (1 - .15 * ty)]};
-  });
-  const result = measure.replayClicks(clicks);
-  assert.equal(result.clicks, 40);
-  assert.ok(result.refit.median < result.base.median);
-  assert.equal(SETTINGS.calibration.smoothing, before);
-  const section = measure.report([], clicks, {...DEFAULT_CURRENT, click_refit: false}).find(s => s.id === 'clicks');
-  assert.deepEqual(section.choice, {click_refit: true});
-});
-
 test('measure compares selectors and filters on the same records', () => {
   const logs = [1, 2, 3].map(syntheticLog);
   const selectors = measure.compareSelectors(logs);
@@ -612,4 +533,86 @@ test('measure compares selectors and filters on the same records', () => {
 
 test('measure skips broken lines', () => {
   assert.deepEqual(measure.parseLines('{"a":1}\nnot json\n\n{"b":2}'), [{a: 1}, {b: 2}]);
+});
+
+// ── 자세 보정 모델 (가상 사용자: scripts/simulate_pose.cjs) ──
+const sim = require('../scripts/simulate_pose.cjs');
+const pixelsOff = (p, target) => p ? Math.hypot((p[0] - target[0]) * 1920, (p[1] - target[1]) * 1080) : 2000;
+const middle = values => [...values].sort((a, b) => a - b)[values.length >> 1];
+
+test('click calibration is gone: no click refit, no click offset', () => {
+  const core = require('../extension/core.js');
+  for (const name of ['clickSample', 'refitWithClicks', 'correctDrift']) assert.equal(core[name], undefined);
+  for (const key of ['click_refit', 'click_samples', 'click_max_px', 'click_guard']) assert.equal(key in SETTINGS.calibration, false);
+  assert.equal(SETTINGS.calibration.model, 'pose');
+});
+
+test('poseSamples makes one sample per 9-point step and chunks of the pose round', () => {
+  const log = sim.calibrationLog(sim.makeUser());
+  const samples = poseSamples(log);
+  const nine = samples.filter(s => s.group[0] === 'p'), moved = samples.filter(s => s.group[0] === 'm');
+  assert.equal(nine.length, CALIBRATION_ORDER.length);
+  assert.equal(new Set(moved.map(s => s.group)).size, POSE_STEPS.length);
+  // 자세 바꾸기 표본의 목표는 그 차례의 점, 조각은 번갈아 두 묶음
+  for (const s of moved) assert.deepEqual(s.target, POSE_STEPS[Number(s.group.slice(1))].point);
+  assert.deepEqual(halfFolds(samples).map(f => f.length > 0), [true, true]);
+  // 정규화 회전이 없는 옛 기록은 표본이 되지 않는다
+  assert.equal(poseSamples(log.map(({rotation, ...r}) => r)).length, 0);
+});
+
+test('pose model keeps accuracy when head pose, distance and eye openness change', () => {
+  const user = sim.makeUser();
+  const log = sim.calibrationLog(user);
+  const nineOnly = fitPoseRecords(log.filter(r => !Number.isInteger(r.pose)));
+  const full = fitPoseRecords(log);
+  assert.ok(Number.isFinite(full.crossError) && full.crossError < .1);
+  const scene = sim.SCENES['모두 섞음'];
+  const errors = {nine: [], full: []};
+  for (let i = 0; i < 80; i++) {
+    const target = [.1 + .8 * ((i * 37) % 80) / 80, .1 + .8 * ((i * 53) % 80) / 80];
+    const pose = {...user.rest, yaw: 0, pitch: 0, roll: 0, ...scene(user)};
+    const frame = sim.frameFor(user, pose, target, .5);
+    errors.nine.push(pixelsOff(predictFrame(nineOnly, frame), target));
+    errors.full.push(pixelsOff(predictFrame(full, frame), target));
+  }
+  assert.ok(middle(errors.full) < middle(errors.nine) * .7, `${middle(errors.full)} vs ${middle(errors.nine)}`);
+});
+
+test('pose model does not stretch corrections past what calibration saw', () => {
+  const user = sim.makeUser();
+  const model = fitPoseRecords(sim.calibrationLog(user));
+  const frame = sim.frameFor(user, {...user.rest, yaw: 0, pitch: 0, roll: 0}, [.5, .5], 0);
+  const [low, high] = model.featureRange[0];
+  // 눈 뜬 정도가 본 범위 밖이면 범위 끝 값과 같은 예측
+  assert.deepEqual(predictFrame(model, {...frame, openness: high + 1}), predictFrame(model, {...frame, openness: high}));
+  assert.deepEqual(predictFrame(model, {...frame, openness: low - 1}), predictFrame(model, {...frame, openness: low}));
+  // 머리 값이 없는 프레임은 예측하지 않는다
+  assert.equal(predictFrame(model, {...frame, normRotation: undefined}), null);
+});
+
+test('measure compares the plain and pose models on the pose round and on clicks', () => {
+  const logs = [1, 2].map(calibratedAt => {
+    const user = sim.makeUser();
+    const records = sim.calibrationLog(user);
+    const clicks = Array.from({length: 20}, (_, i) => {
+      const target = [.15 + .7 * ((i * 37) % 20) / 20, .15 + .7 * ((i * 53) % 20) / 20];
+      const pose = {...user.rest, yaw: (i % 5 - 2) * 8, pitch: (i % 3 - 1) * 8, roll: 0, openness: .5 + (i % 4) * .15};
+      const f = sim.frameFor(user, pose, target, .5);
+      return {calibratedAt, gazeInput: 'plane', screen: [1920, 1080], rect: [target[0] * 1920 - 20, target[1] * 1080 - 15, 40, 30],
+        input: f.gazePlane, inputs: {normalized: f.gazeNormalized, plane: f.gazePlane}, face: f.faceCenter, eye: f.eyeCenter,
+        rotation: f.normRotation, openness: f.openness, head: [f.headRoll, f.headDistance, f.headPitch, f.headYaw]};
+    });
+    return {log: {screen: [1920, 1080], calibratedAt, points: [], records}, clicks};
+  });
+  const calibrations = logs.map(l => l.log), clicks = logs.flatMap(l => l.clicks);
+  const poses = measure.comparePose(calibrations, 'plane');
+  assert.equal(poses.logs, 2);
+  assert.ok(poses.moved.pose < poses.moved.plain, JSON.stringify(poses));
+  const used = measure.compareClicks(calibrations, clicks, 'plane');
+  assert.equal(used.clicks, 40);
+  assert.ok(used.pose < used.plain, JSON.stringify(used));
+  // 예전 방식을 쓰고 있으면 자세 보정 모델을 추천한다
+  const section = measure.report(calibrations, clicks, {...DEFAULT_CURRENT, gaze_input: 'plane', model: 'plain'}).find(s => s.id === 'pose');
+  assert.equal(section.enough, true);
+  assert.deepEqual(section.choice, {model: 'pose'});
 });

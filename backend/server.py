@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 runtime_path = ROOT / "runtime.json"
 # 보정 분석용 기록. 한 줄에 보정 한 번 (시선 값·점 위치·검증 결과, 카메라 이미지는 없음)
 LOG_FILE = ROOT / "logs" / "pursuit.jsonl"
-CLICK_LOG_FILE = ROOT / "logs" / "clicks.jsonl"  # 클릭마다 한 줄: 클릭 연속 보정 비교용
+CLICK_LOG_FILE = ROOT / "logs" / "clicks.jsonl"  # 클릭마다 한 줄: 효과 비교가 실제 쓰는 동안의 오차를 재는 데만 쓴다(보정에는 안 씀)
 # 사용자가 직접 넣는 키보드 추천 단어. 한 줄에 하나, #부터는 설명
 WORDS_FILE = ROOT / "my_words.txt"
 if runtime_path.exists():

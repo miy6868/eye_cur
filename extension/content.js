@@ -1,11 +1,9 @@
 (() => {
   if (globalThis.__gazeInstalled) return;
   globalThis.__gazeInstalled = true;
-  // true: 클릭할 때마다 그 요소를 보고 있었다고 보고 시선 오프셋을 고친다(클릭 보정). 효과를 아직 측정하지 않아 기본은 끔
-  const CLICK_DRIFT = false;
   // 시연 게임용: 로컬 서버의 /demo 페이지에만 시선 좌표를 넘긴다(다른 사이트는 사용자의 시선 위치를 못 본다)
   const DEMO_PAGE = ['127.0.0.1', 'localhost'].includes(location.hostname) && location.port === '8765' && location.pathname.startsWith('/demo');
-  const {gazeInput, selectGaze, clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+  const {gazeInput, selectGaze, predictFrame, fitPoseRecords, POSE_STEPS, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
@@ -26,8 +24,8 @@
   let filterIndex = DEFAULT_FILTER;
   let filter = filterChoices[filterIndex].create();
   let trail = []; // 최근 3초의 {raw, filtered, time}: 떨림 계산과 그래프용
-  let lockGaze = null; // 클릭 대상이 고정되는 순간의 예측 위치(px): 클릭이 끝나면 드리프트 보정에 쓴다
-  let lockInput = null; // 같은 순간의 시선 입력(중앙값)과 세 입력·얼굴 위치: 클릭 연속 보정과 클릭 기록에 쓴다
+  let lockGaze = null; // 클릭 대상이 고정되는 순간의 예측 위치(px): 클릭 기록(오차 재기)에 쓴다
+  let lockInput = null; // 같은 순간의 시선 입력(중앙값)과 머리 값: 클릭 기록에 남겨 효과 비교가 방식별 오차를 잰다(보정에는 쓰지 않는다)
   const GRAPH_MS = 3000;
   const JITTER_MS = 1500;
   // 9점 응시 보정 시간은 config.toml [calibration] (CAL.settle_ms 등). 기본: 점마다 0.8초는 눈이 옮겨 가는 시간이라 버리고, 0.6초 동안 표본을 모은다(0.8초와 정확도가 거의 같았다).
@@ -39,7 +37,11 @@
   const CALIBRATION_METHOD = 'unigaze-points9-720p'; // 카메라 크기가 바뀌면 초점거리 추정이 달라져 예전 보정을 버린다
   // 시선 입력 방식(config.toml [calibration] gaze_input)도 보정 방식에 넣는다: 정규화 각도로 맞춘 계수를 평면 교점에 쓰면 엉뚱한 곳을 가리킨다
   // 시선 입력 방식이나 잰 카메라 값(config camera, 서버가 정함)이 바뀌면 시선 값 자체가 달라져서 예전 보정을 버린다
-  const calibrationMethod = () => `${CALIBRATION_METHOD}-${gazeInput()}${CAL.camera && CAL.camera !== 'estimated' ? `-${CAL.camera}` : ''}`;
+  // 보정 모델(config.toml [calibration] model)도 넣는다: 자세 보정 모델은 시선 입력 방식과 상관없이 정규화 시선을 직접 쓴다
+  const usesPose = () => CAL.model === 'pose';
+  const calibrationMethod = () => `${CALIBRATION_METHOD}-${usesPose() ? 'pose' : gazeInput()}${CAL.camera && CAL.camera !== 'estimated' ? `-${CAL.camera}` : ''}`;
+  // 9점 뒤 자세 바꾸기 단계를 할지(자세 보정 모델일 때만 쓸모가 있다)
+  const poseSteps = () => usesPose() && CAL.pose_round ? POSE_STEPS : [];
   let currentContext;
   let running = false, host, shadow, model, calibration, smooth, clicker;
   let selected = null;
@@ -111,10 +113,8 @@
     // 확장을 새로고침하기 전부터 열린 탭에는 옛 core.js가 남아 값이 달라서 탭을 오갈 때마다 보정을 다시 했다. 바꾼 평활은 다음 보정부터 쓴다
     if (sameLayout(saved?.layout, layout) && saved.model?.method === calibrationMethod()) model = saved.model;
     else if (saved) send({type: 'calibrationInvalid'});
-    // 클릭 보정을 껐으면 예전에 저장된 오프셋도 쓰지 않는다
-    if (model && !CLICK_DRIFT) delete model.offset;
-    // step: 몇 번째 점인지(0~17), records: 지금 점에서 모은 기록, log: 서버에 남길 모든 기록
-    calibration = model ? null : {shownAt: null, createdAt: performance.now(), step: 0, records: [], log: [],
+    // step: 몇 번째 점인지(0~17), pose: 자세 바꾸기 몇 번째 차례인지(9점 중엔 null), records: 지금 점에서 모은 기록, log: 서버에 남길 모든 기록
+    calibration = model ? null : {shownAt: null, createdAt: performance.now(), step: 0, pose: null, records: [], log: [],
       points: CALIBRATION_POINTS.map(target => ({target, medians: []}))};
     host = document.createElement('div');
     host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
@@ -186,10 +186,10 @@
       #overlay .on{background:#176cff}
       .empty{border-radius:2vh;background:#ffffff08}
       </style>
-      <div id="veil"><div id="guide">머리를 고정하고 초록 점을 바라보세요. 점이 작아지면 가운데를 봅니다.<br>회색 점선 원은 다음 점 자리입니다 · 9개 점을 앞으로 한 번, 거꾸로 한 번 · 약 27초</div><div id="progress"><div></div></div><div id="next"></div><div id="dot"></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
+      <div id="veil"><div id="guide"></div><div id="progress"><div></div></div><div id="next"></div><div id="dot"></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
       <div id="overlay" hidden></div>
       <div id="raw" hidden></div><div id="cursor" hidden></div><div id="target" hidden></div><div id="timer" hidden><div id="ring"></div><div id="timerLabel"></div></div>
-      <div id="panel"><span id="eyes">눈 상태 준비 중</span><span id="mouth"></span><span id="quality"></span><span id="drift"></span><span id="filter"></span><span id="jitter"></span><span id="head"></span><span id="perf"></span><span id="status"></span><span id="eyesize"></span><canvas id="graph" width="200" height="50"></canvas></div>`;
+      <div id="panel"><span id="eyes">눈 상태 준비 중</span><span id="mouth"></span><span id="quality"></span><span id="filter"></span><span id="jitter"></span><span id="head"></span><span id="perf"></span><span id="status"></span><span id="eyesize"></span><canvas id="graph" width="200" height="50"></canvas></div>`;
     document.documentElement.appendChild(host);
     // 진짜 마우스로 키를 눌러도 페이지 입력칸의 초점을 빼앗지 않는다
     shadow.querySelector('#overlay').addEventListener('mousedown', event => event.preventDefault());
@@ -198,8 +198,8 @@
     showFilterName();
     shadow.querySelector('#panel').classList.toggle('calibrating', !!calibration);
     applyInfo();
-    if (calibration) { showPoint(null); status('9점 보정 · 카메라 연결 대기 중…'); }
-    else { shadow.querySelector('#veil').hidden = true; status('저장된 보정으로 계속합니다 · 어긋나면 확장 아이콘의 다시 보정을 누르세요.'); showDrift(); }
+    if (calibration) { showGuide(); showPoint(null); status('9점 보정 · 카메라 연결 대기 중…'); }
+    else { shadow.querySelector('#veil').hidden = true; status('저장된 보정으로 계속합니다 · 어긋나면 확장 아이콘의 다시 보정을 누르세요.'); }
     timer = setInterval(() => {
       if (!running) return;
       if (!sameLayout(geometry(), layout)) { send({type: 'calibrationInvalid'}); start({context: currentContext}); return; }
@@ -212,6 +212,24 @@
   // 크게 나타나 작아지는 점이 눈을 끌어당긴다. 작아지는 시간이 눈이 옮겨 가는 시간(CAL.settle_ms)이다
   function shrinkDot() {
     shadow.querySelector('#dot').animate([{transform: 'translate(-50%,-50%) scale(3)'}, {transform: 'translate(-50%,-50%) scale(1)'}], CAL.settle_ms);
+  }
+  // 보정 첫 안내. 걸리는 시간은 점 시간과 자세 바꾸기 시간으로 계산한다
+  function showGuide() {
+    const steps = poseSteps();
+    const total = Math.round((CALIBRATION_ORDER.length * (CAL.settle_ms + CAL.collect_ms) + steps.length * CAL.pose_ms) / 1000);
+    shadow.querySelector('#guide').innerHTML = '머리를 고정하고 초록 점을 바라보세요. 점이 작아지면 가운데를 봅니다.<br>회색 점선 원은 다음 점 자리입니다 · 9개 점을 앞으로 한 번, 거꾸로 한 번' +
+      (steps.length ? '<br>그다음엔 점을 보면서 안내대로 고개·자리·눈 크기를 바꿉니다' : '') + ` · 약 ${total}초`;
+  }
+  // 자세 바꾸기 차례 하나: 점은 그대로 두고 안내만 바꾼다. 점을 계속 보면서 움직이므로 목표 점을 안다
+  function showPoseStep(now) {
+    const step = poseSteps()[calibration.pose];
+    calibration.shownAt = now;
+    calibration.records = [];
+    const dot = shadow.querySelector('#dot');
+    dot.style.left = `${step.point[0] * 100}vw`; dot.style.top = `${step.point[1] * 100}vh`;
+    shrinkDot();
+    shadow.querySelector('#next').hidden = true;
+    shadow.querySelector('#guide').innerHTML = `<b>자세 바꾸기 ${calibration.pose + 1}/${poseSteps().length}</b><br>${step.text}<br>초록 점에서 눈을 떼지 마세요`;
   }
   function showPoint(now) {
     calibration.shownAt = now;
@@ -229,6 +247,7 @@
     ring.style.left = `${CALIBRATION_POINTS[next][0] * 100}vw`; ring.style.top = `${CALIBRATION_POINTS[next][1] * 100}vh`;
   }
   function calibrate(frame, now) {
+    if (calibration.pose !== null) { calibratePose(frame, now); return; }
     if (calibration.shownAt === null) {
       // 카메라가 늦게 켜져도 첫 점 시간이 먼저 흐르지 않도록 첫 시선 결과에서 시계를 시작한다
       if (!Array.isArray(frame.gaze)) return;
@@ -250,6 +269,25 @@
     if (!enough && elapsed < CAL.timeout_ms) return;
     finishPoint();
     if (calibration.step < CALIBRATION_ORDER.length) { showPoint(now); return; }
+    if (poseSteps().length) { calibration.pose = 0; showPoseStep(now); return; }
+    learn();
+  }
+  // 자세 바꾸기: 차례마다 CAL.pose_ms 동안, 점이 옮겨 간 뒤 settle_ms가 지나면 모든 기록을 모은다
+  function calibratePose(frame, now) {
+    const steps = poseSteps(), elapsed = now - calibration.shownAt;
+    const record = gazeRecord(frame, now, calibration.shownAt);
+    if (record && record.time >= CAL.settle_ms) {
+      annotate(record, frame);
+      calibration.log.push({...record, pose: calibration.pose});
+    }
+    const pointMs = CAL.settle_ms + CAL.collect_ms;
+    const total = CALIBRATION_ORDER.length * pointMs + steps.length * CAL.pose_ms;
+    const done = CALIBRATION_ORDER.length * pointMs + calibration.pose * CAL.pose_ms + Math.min(elapsed, CAL.pose_ms);
+    shadow.querySelector('#progress>div').style.width = `${done / total * 100}%`;
+    status(`자세 바꾸기 ${calibration.pose + 1}/${steps.length} · ${steps[calibration.pose].text}`);
+    if (elapsed < CAL.pose_ms) return;
+    calibration.pose++;
+    if (calibration.pose < steps.length) { showPoseStep(now); return; }
     learn();
   }
   // 지금 점의 기록을 중앙값 하나로 줄여 그 점에 더하고 다음 점으로 넘어간다
@@ -268,10 +306,11 @@
       return;
     }
     try {
-      model = fitPoints(calibration.points);
+      // 자세 보정 모델: 9점과 자세 바꾸기 기록을 함께 쓴다. 기존 모델: 점마다 중앙값으로 맞춘다
+      model = usesPose() ? fitPoseRecords(calibration.log) : fitPoints(calibration.points);
     } catch (error) { calibrationFailed(error.message); return; }
     model.method = calibrationMethod();
-    model.calibratedAt = Date.now(); // 클릭 기록을 어느 보정에서 나왔는지 묶는 번호
+    model.calibratedAt = Date.now(); // 클릭 기록이 어느 보정에서 나왔는지 묶는 번호(효과 비교가 같은 보정 기록으로 다시 맞춘다)
     const heads = calibration.log.filter(r => r.head).map(r => r.head);
     if (heads.length) {
       const [roll, distance] = average(heads);
@@ -287,7 +326,8 @@
     if (!shadow) return;
     shadow.querySelector('#panel').hidden = !showInfo && !calibration;
   }
-  // 기록에 머리 상태 [기울기, 거리, 끄덕임, 돌림]와 홍채 위치를 붙인다: 사용 중 비교와 기록 분석용
+  // 기록에 머리 상태 [기울기, 거리, 끄덕임, 돌림]·눈 뜬 정도·정규화 회전·얼굴과 눈 위치를 붙인다.
+  // 자세 보정 모델(core.js poseSample)이 이 값을 쓰고, 효과 비교가 같은 기록으로 방식들을 다시 맞춰 본다
   function annotate(record, frame) {
     if (Number.isFinite(frame.headRoll)) record.head = [frame.headRoll, frame.headDistance, frame.headPitch, frame.headYaw];
     if (Array.isArray(frame.iris)) record.iris = frame.iris;
@@ -295,6 +335,8 @@
     // 세 가지 시선 입력을 모두 남긴다: 효과 비교 화면(measure.js)이 같은 보정 기록으로 방식별 오차를 비교한다
     record.inputs = {normalized: frame.gazeNormalized || frame.gaze, camera: frame.gazeCamera, plane: frame.gazePlane};
     if (Array.isArray(frame.faceCenter)) record.face = frame.faceCenter;
+    if (Array.isArray(frame.eyeCenter)) record.eye = frame.eyeCenter;
+    if (Array.isArray(frame.normRotation)) record.rotation = frame.normRotation;
   }
   // 오차를 계산하고 기록을 서버에 보낸 뒤, 쓸지 말지 정한다
   function judge() {
@@ -303,8 +345,8 @@
     // 화면 비율 단위 오차를 픽셀로 대략 바꾼다 (가로·세로 오차가 비슷하다고 본다)
     const pixelRms = Math.round(rms * Math.hypot(innerWidth, innerHeight) / Math.SQRT2);
     // 나중에 회귀·입력을 바꿨을 때 같은 자료로 비교할 수 있도록 원래 값을 모두 남긴다
-    send({type: 'calibrationLog', screen: [innerWidth, innerHeight], method: calibrationMethod(), gazeInput: gazeInput(), smoothing: CAL.smoothing,
-      crossError: rms, errorPixels: pixelRms, points: calibration.points, records: calibration.log});
+    send({type: 'calibrationLog', screen: [innerWidth, innerHeight], method: calibrationMethod(), model: CAL.model, gazeInput: gazeInput(), smoothing: CAL.smoothing,
+      calibratedAt: model.calibratedAt, crossError: rms, errorPixels: pixelRms, points: calibration.points, records: calibration.log});
     if (!Number.isFinite(rms)) { calibrationFailed('시선 좌표 계산에 실패했습니다. 다시 보정해 주세요.'); return; }
     if (rms > CAL.max_error) {
       // 학습은 끝났으니 버리지 않고, 오차를 보여 준 뒤 사용자가 계속할지 고르게 한다
@@ -330,7 +372,7 @@
     send({type: 'calibrated', model, layout});
     // 상태 줄은 다음 프레임에 바로 바뀌므로 보정 결과는 따로 계속 보여 준다
     shadow.querySelector('#quality').textContent = `보정 결과: 점 오차 약 ${pixelRms}px`;
-    status(`준비됨 · 9점 보정 · 점 오차 약 ${pixelRms}px · ${clickHint()}.`);
+    status(`준비됨 · ${usesPose() ? '자세 보정' : '9점 보정'} · 점 오차 약 ${pixelRms}px · ${clickHint()}.`);
   }
   function calibrationFailed(message) {
     running = false; clearInterval(timer); invalidate();
@@ -375,13 +417,6 @@
     shadow.querySelector('#eyesize').textContent =
       size === 'big' ? '눈을 보정 때보다 크게 떴어요 · 평소처럼 뜨세요' :
       size === 'small' ? '눈을 보정 때보다 작게 떴어요 · 평소처럼 뜨세요' : '';
-  }
-  // 클릭으로 고친 오프셋을 픽셀로 보여 준다
-  function showDrift() {
-    const drift = shadow.querySelector('#drift');
-    if (!model?.offset) { drift.textContent = ''; return; }
-    const [x, y] = model.offset.map((v, k) => Math.round(v * [innerWidth, innerHeight][k]));
-    drift.textContent = `클릭 보정 (${x >= 0 ? '+' : ''}${x}, ${y >= 0 ? '+' : ''}${y})px`;
   }
   function candidates(x, y) {
     // 띄워 둔 큰 버튼(메뉴·탭·키보드)도 후보. 메뉴·탭 화면은 페이지를 덮으므로 그 버튼만 본다
@@ -458,33 +493,17 @@
     }
     else send({type: 'frameRelay', frameId: item.frameId, request: {type: 'frameClick', id: item.frameItemId}})
       .then(ok => status(ok ? '클릭 완료' : '대상이 바뀌어 클릭을 취소했습니다.'));
-    learnFromClick(item, gaze, input);
-    if (CLICK_DRIFT && gaze) {
-      // 방금 클릭한 요소를 보고 있었으므로, 그만큼 예측이 어긋났다고 보고 오프셋을 고친다
-      model.offset = correctDrift(model.offset, gaze, item.rect, [innerWidth, innerHeight]);
-      send({type: 'calibrated', model, layout}); // 다른 탭·다음 실행에서도 고친 값을 쓴다
-      showDrift();
-    }
+    logClick(item, gaze, input);
   }
-  // 클릭 연속 보정: 작은 요소를 클릭하면 그 순간 시선 입력과 요소 가운데를 보정 표본으로 더해 다시 맞춘다(config [calibration] click_refit).
-  // 켜고 끄는 것과 상관없이 모든 클릭을 logs/clicks.jsonl에 남겨 효과 비교 화면(measure.js)이 켰을 때와 껐을 때를 같은 자료로 비교한다
-  function learnFromClick(item, gaze, input) {
-    if (!model || !input) return;
-    const screen = [innerWidth, innerHeight];
-    const sample = clickSample(input.gaze, item.rect, screen);
-    const clicks = sample ? [...(model.clicks || []), sample] : (model.clicks || []);
-    let result = {accepted: false};
-    if (sample && CAL.click_refit) result = refitWithClicks(model, clicks);
-    if (result.model) model = result.model;
-    else if (sample) model.clicks = CAL.click_samples > 0 ? clicks.slice(-CAL.click_samples) : [];
-    if (sample) send({type: 'calibrated', model, layout}); // 다른 탭·다음 실행에서도 이어서 쓴다
-    send({type: 'clickLog', time: Date.now(), calibratedAt: model.calibratedAt, method: calibrationMethod(), gazeInput: gazeInput(),
-      smoothing: CAL.smoothing, refit: CAL.click_refit, screen, rect: item.rect, predicted: gaze, input: input.gaze, inputs: input.inputs,
-      face: input.face, used: !!sample, accepted: result.accepted, baseError: result.before, refitError: result.after,
-      heldOutError: result.held, plainError: result.plain,
-      clicks: (model.clicks || []).length, base: model.samples, selectMethod, selectSwitches, filter: filterChoices[filterIndex].name});
+  // 클릭 기록: 클릭한 요소와 그 순간 예측 위치·시선 입력·머리 값을 logs/clicks.jsonl에 남긴다.
+  // 보정에는 쓰지 않는다(클릭 위치로 고치지 않는다). 효과 비교 화면이 실제 쓰는 동안의 오차를 방식별로 재는 데만 쓴다
+  function logClick(item, gaze, input) {
+    if (!model) return;
+    send({type: 'clickLog', time: Date.now(), calibratedAt: model.calibratedAt, method: calibrationMethod(), model: CAL.model, gazeInput: gazeInput(),
+      smoothing: CAL.smoothing, screen: [innerWidth, innerHeight], rect: item.rect, predicted: gaze, input: input?.gaze, inputs: input?.inputs,
+      face: input?.face, eye: input?.eye, rotation: input?.rotation, openness: input?.openness, head: input?.head,
+      selectMethod, selectSwitches, filter: filterChoices[filterIndex].name});
     selectSwitches = 0;
-    if (sample && CAL.click_refit) status(result.accepted ? `클릭 완료 · 보정에 반영(클릭 ${model.clicks.length}개)` : '클릭 완료 · 이번 클릭은 보정에 넣지 않음');
   }
   function frame(message) {
     if (!running) return;
@@ -518,8 +537,13 @@
       const recent = trail.filter(p => now - p.time < 500).map(p => p.raw);
       lockGaze = recent.length ? average(recent) : null;
       const inputs = trail.filter(p => now - p.time < 500 && Array.isArray(p.gaze));
+      // 정규화 시선도 같은 0.5초 중앙값을 남긴다(자세 보정 모델로 다시 맞혀 볼 때 쓴다). 머리 값은 지금 프레임
+      const normalized = trail.filter(p => now - p.time < 500 && Array.isArray(p.normalized));
       lockInput = inputs.length ? {gaze: medianGaze(inputs),
-        inputs: {normalized: message.gazeNormalized || message.gaze, camera: message.gazeCamera, plane: message.gazePlane}, face: message.faceCenter} : null;
+        inputs: {normalized: normalized.length ? medianGaze(normalized.map(p => ({gaze: p.normalized}))) : message.gazeNormalized || message.gaze,
+          camera: message.gazeCamera, plane: message.gazePlane},
+        face: message.faceCenter, eye: message.eyeCenter, rotation: message.normRotation, openness: message.openness,
+        head: Number.isFinite(message.headRoll) ? [message.headRoll, message.headDistance, message.headPitch, message.headYaw] : null} : null;
     }
     if (clicker.active) {
       scrollVelocity = 0;
@@ -538,17 +562,16 @@
     else if (usesMouth()) mouthResult();
     else if (clicker.result === 'no-target') status('눈 감기는 인식됐지만 선택된 대상이 없습니다.');
     else if (clicker.result === 'short') status(`짧은 깜빡임 · 클릭하려면 ${seconds(CLICK.eyes_min_ms)}초 이상 감아 주세요.`);
-    if (!message.gaze) return;
-    const point = predict(model, message.gaze);
+    const point = predictFrame(model, message);
     // 계산 실패나 화면 밖 멀리(10% 넘게)는 버린다
-    if (point.some(v => !Number.isFinite(v) || v < -.1 || v > 1.1)) { resetFilter(); hideCursor(); return; }
+    if (!point || point.some(v => !Number.isFinite(v) || v < -.1 || v > 1.1)) { resetFilter(); hideCursor(); return; }
     const xy = [point[0] * innerWidth, point[1] * innerHeight];
     // 필터를 끈 상태면 원본 점을 그대로 쓴다. 대상 선택에는 이 필터 결과(smooth)를 쓴다
     smooth = filter ? filter.update(xy, now) : xy;
     showDot('#raw', xy);
     showDot('#cursor', smooth);
     if (DEMO_PAGE) window.postMessage({type: 'eye_cur:gaze', x: smooth[0], y: smooth[1]}, location.origin);
-    trail.push({raw: xy, filtered: smooth, gaze: message.gaze, time: now});
+    trail.push({raw: xy, filtered: smooth, gaze: message.gaze, normalized: message.gazeNormalized || message.gaze, time: now});
     trail = trail.filter(p => now - p.time < GRAPH_MS);
     showJitter(now);
     drawGraph(now);

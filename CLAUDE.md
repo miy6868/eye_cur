@@ -53,17 +53,17 @@
 | `extension/words/ko.json`, `en.json` | 추천 단어(빈도순). `scripts/build_words.py`로 생성, CC-BY-SA 4.0 |
 | `my_words.txt` | 사용자가 직접 넣는 추천 단어(한 줄에 하나, `#` 뒤 무시). 서버가 `settings.words`로 보내고 content.js가 빈도 목록 끝에 붙인다(우선순위 없이 같은 단어 취급, 사용자 요청). 한글이 있으면 한글 키보드용. ANSI로 저장돼 못 읽으면 연결은 유지하고 빈 목록 |
 | `extension/popup.html`, `popup.js` | 토큰 입력, 시작/다시 보정/중지, 상태, 스위치 두 개(정보 표시, 키보드 자동 표시), 효과 비교 보기 |
-| `extension/measure.js` | 쌓인 기록으로 개선 방법 비교(GazeMeasure): 시선 입력 방식, 클릭 연속 보정, 대상 고르기, 떨림 필터. `report()`가 섹션마다 결론과 추천(지금보다 뚜렷이 나을 때만, 기록이 모자라면 무엇이 더 필요한지)을 낸다. 계산은 core.js 함수 그대로 |
+| `extension/measure.js` | 쌓인 기록으로 개선 방법 비교(GazeMeasure): 시선 입력 방식, 자세 보정(`comparePose` 자세 바꾸기 단계 / `compareClicks` 실제 클릭 위치, 재기만 하고 보정엔 안 씀), 대상 고르기, 떨림 필터. `report()`가 섹션마다 결론과 추천(지금보다 뚜렷이 나을 때만, 기록이 모자라면 무엇이 더 필요한지)을 낸다. 계산은 core.js 함수 그대로 |
 | `extension/report.html`, `report.js` | 효과 비교 화면(팝업에서 연다). 서버 `/logs`를 읽어 measure.js로 비교, 추천대로 쓰기 = `chrome.storage.local` `choices`에 저장(config.toml은 그대로), 되돌리기 |
 | `demo/` | 시연 페이지(`/demo`). `index.html` 첫 화면(테스트 \| 게임), `test.html` 기능 점검(예전 demo.html), `games.html` 목록, `ghost`·`ship`·`mole`·`math.html` 게임. `gaze.js`가 content.js가 보내는 시선 좌표(없으면 마우스)를 받고, `kit.js`는 게임 공용(캔버스·입자·효과음·최고 점수), `style.css`는 공용 모양. 게임 장면은 이미지 파일 없이 캔버스로 그리고(인터넷 없이 동작), `img/*.jpg`는 게임 목록용 실제 게임 화면 캡처. 게임은 모두 클릭 없이 좌표만 쓴다(두더지·덧셈 곱셈은 응시, 시작 버튼만 클릭) |
 | `vendor/unigaze.py` | UniGaze-B를 torch만으로 다시 쓴 것. 설치 때 ONNX 변환에만 쓴다 |
-| `scripts/` | `download_models.py`(가중치 → ONNX), `build_words.py`(추천 단어), `check_cpu.py`(카메라 없이 모델 점검, setup.ps1 마지막에 실행), `check_camera.py`(카메라·얼굴·시선 확인), `measure.cjs`(효과 비교 화면과 같은 비교를 터미널에서, 개발용), `calibrate_camera.py`(`start.sh camera`: 같은 와이파이에 잠시 연 체스판 페이지를 QR로 휴대폰에 띄워 카메라 내부 파라미터 재기, 칸 크기 입력 없음, config 파일에 바로 저장) |
+| `scripts/` | `download_models.py`(가중치 → ONNX), `build_words.py`(추천 단어), `check_cpu.py`(카메라 없이 모델 점검, setup.ps1 마지막에 실행), `check_camera.py`(카메라·얼굴·시선 확인), `measure.cjs`(효과 비교 화면과 같은 비교를 터미널에서, 개발용), `simulate_pose.cjs`(가짜 사용자로 자세가 바뀔 때 보정 방식별 오차 비교, 개발용), `calibrate_camera.py`(`start.sh camera`: 같은 와이파이에 잠시 연 체스판 페이지를 QR로 휴대폰에 띄워 카메라 내부 파라미터 재기, 칸 크기 입력 없음, config 파일에 바로 저장) |
 | `setup.*`, `start.*` | uv로 Python 3.11 venv·CPU torch·requirements·모델 변환 / 서버 실행 |
 
 ## 테스트 파일
 | 파일 | 대상 |
 |---|---|
-| `tests/core.test.cjs` | core.js 전부(클릭 판정·메뉴용 long, 회귀, 필터, 선택기, 보정 순서·중앙값, 드리프트, 눈 크기, 추천, 조합 글자 바꾸기, 스크롤 속도), measure.js(합성 보정·클릭 기록으로 비교와 추천) |
+| `tests/core.test.cjs` | core.js 전부(클릭 판정·메뉴용 long, 회귀, 필터, 선택기, 보정 순서·중앙값, 자세 보정 모델(표본, 섞인 자세 정확도, 범위 고정), 클릭 보정이 없는지, 눈 크기, 추천, 조합 글자 바꾸기, 스크롤 속도), measure.js(합성 보정·클릭 기록으로 비교와 추천) |
 | `tests/worker.test.cjs` | worker.js를 가짜 `chrome`·WebSocket·타이머로 `vm`에서 실행(`harness()`). 탭 전환, 재연결, 보정 저장/폐기, 초점 처리, iframe 중계, 탭 고르기(`listTabs`/`switchTab`), 효과 비교에서 고른 값(`choices`) 얹기 |
 | `tests/test_backend.py` | `/health`, `/demo` 페이지들, 소켓 인증·정리·처음 `settings`(잰 카메라 이름 포함), 보정·클릭 기록 저장, `/logs`는 확장만 읽음 |
 | `tests/test_gaze_geometry.py`, `test_intrinsics.py` | 시선 되돌리기(머리 자세가 달라도 같은 평면 점), 카메라 파라미터(체스판 찾기, 알려진 카메라 되찾기, 크기 맞추기, 표 다시 쓰기) |
@@ -74,7 +74,7 @@
 서버 ↔ 워커 (`/ws`, JSON)
 - 워커 → 서버: 처음 `{type:'auth', token}` (5초 안). 이후 `calibrationLog`, `clickLog`, `stop`.
 - 서버 → 워커: `settings {click, select, calibration, scroll, keyboard, shortcuts, words}`(인증 직후 한 번. `words`는 `my_words.txt`를 연결마다 다시 읽은 단어 배열), `status {message}`, `frame {...}`, `error {error, recoverable?}`. 토큰·origin이 틀리면 close 1008.
-- `frame` 필드: `valid, time(ms, 촬영 시각), eyesReady, closing, closed, openness, mouthOpen, mar, ear, cameraFps, gazeFps, cameraSize [w, h]`(fps는 최근 2초 기준, 정보 상자 표시용). 시선이 나온 프레임에만 `gaze [yaw, pitch], gazeTime, captureAgeMs, inferenceMs, headRoll, headDistance(mm), headPitch, headYaw, iris, normRotation(정규화 회전 3×3 행 순서), faceCenter(mm, 카메라 좌표)`, 모든 프레임에 `intrinsics`(`measured` = config `camera_intrinsics` 파일을 씀, `estimated` = 추정값), 그리고 `gazeCamera`(카메라 기준으로 되돌린 [yaw, pitch])와 `gazePlane`(시선이 카메라 평면에 닿는 점 [x, y] mm, 화면 반대쪽을 보면 없음). `gaze`는 정규화 공간 값 그대로다. content.js는 config `gaze_input`에 따라 셋 중 하나를 `gaze`로 바꿔 쓰고 원래 값은 `gazeNormalized`에 둔다(`selectGaze`). 실패 시 `error`/`gazeError`.
+- `frame` 필드: `valid, time(ms, 촬영 시각), eyesReady, closing, closed, openness, mouthOpen, mar, ear, cameraFps, gazeFps, cameraSize [w, h]`(fps는 최근 2초 기준, 정보 상자 표시용). 시선이 나온 프레임에만 `gaze [yaw, pitch], gazeTime, captureAgeMs, inferenceMs, headRoll, headDistance(mm), headPitch, headYaw, iris, normRotation(정규화 회전 3×3 행 순서), faceCenter(mm, 카메라 좌표), eyeCenter(두 눈 구석 4점 평균, mm, 자세 보정 모델의 시선 출발점)`, 모든 프레임에 `intrinsics`(`measured` = config `camera_intrinsics` 파일을 씀, `estimated` = 추정값), 그리고 `gazeCamera`(카메라 기준으로 되돌린 [yaw, pitch])와 `gazePlane`(시선이 카메라 평면에 닿는 점 [x, y] mm, 화면 반대쪽을 보면 없음). `gaze`는 정규화 공간 값 그대로다. content.js는 config `gaze_input`에 따라 셋 중 하나를 `gaze`로 바꿔 쓰고 원래 값은 `gazeNormalized`에 둔다(`selectGaze`). 실패 시 `error`/`gazeError`.
 
 워커 ↔ 페이지 (`chrome.tabs.sendMessage` / `runtime.sendMessage`, 모두 `context`(UUID)로 오래된 페이지 메시지를 거른다)
 - 워커 → 페이지: `start {context, calibration, settings}`(워커가 기억한 마지막 `settings`), `suspend`, 그리고 서버 메시지(`settings`, `status`, `frame`)를 맨 위 프레임(`frameId: 0`)에만 그대로 전달. `frame`은 페이지가 처리를 마치고 답해야 다음 것을 보내고, 그 사이 온 것은 최신 하나만 남긴다(느린 페이지에서 몇 초 전 시선이 쌓였다). 그래서 content.js는 처리한 **뒤에** 답한다.
@@ -84,10 +84,10 @@
 - 팝업 → 워커(sender.tab 없음): `getStatus`, `start {tabId, token}`, `stop`, `recalibrate {tabId}`.
 
 저장소(`chrome.storage.local`): `pairingToken`, `showInfo`, `autoKeyboard`, `calibration {model, layout}`.
-- 저장된 보정은 `layout`(content.js `geometry()` = 창의 실제 픽셀 크기(inner × devicePixelRatio)·위치·핀치 확대, 비교는 core.js `sameLayout`)과 `model.method`(`CALIBRATION_METHOD`)가 같을 때만 다시 쓴다. 사이트마다 다른 페이지 확대는 실제 크기를 바꾸지 않으므로 보정을 유지한다(예전엔 탭을 바꿀 때마다 다시 보정했다). `smoothing`은 비교하지 않는다(확장 새로고침 전부터 열린 탭의 옛 core.js와 값이 달라 탭을 오갈 때마다 다시 보정했다). 시선 모델·보정 방식·기본 카메라 크기(초점거리 추정이 바뀜)를 바꾸면 `CALIBRATION_METHOD` 문자열을 바꿔 예전 보정을 버리게 한다. `gaze_input`과 잰 카메라 이름(settings `calibration.camera`, `estimated`면 안 붙음)도 방식 이름에 붙어서, 바꾸거나 카메라를 새로 재면 저절로 다시 보정한다.
+- 저장된 보정은 `layout`(content.js `geometry()` = 창의 실제 픽셀 크기(inner × devicePixelRatio)·위치·핀치 확대, 비교는 core.js `sameLayout`)과 `model.method`(`CALIBRATION_METHOD`)가 같을 때만 다시 쓴다. 사이트마다 다른 페이지 확대는 실제 크기를 바꾸지 않으므로 보정을 유지한다(예전엔 탭을 바꿀 때마다 다시 보정했다). `smoothing`은 비교하지 않는다(확장 새로고침 전부터 열린 탭의 옛 core.js와 값이 달라 탭을 오갈 때마다 다시 보정했다). 시선 모델·보정 방식·기본 카메라 크기(초점거리 추정이 바뀜)를 바꾸면 `CALIBRATION_METHOD` 문자열을 바꿔 예전 보정을 버리게 한다. `model`(pose면 방식 이름에 `pose`, 아니면 `gaze_input`)과 잰 카메라 이름(settings `calibration.camera`, `estimated`면 안 붙음)도 방식 이름에 붙어서, 바꾸거나 카메라를 새로 재면 저절로 다시 보정한다.
 
 ## 조정 값 위치
-사용자가 바꿀 값은 모두 `config.toml`에 있다(뜻은 그 파일 주석). `[mouth]`·`[eyes]`는 `backend/gestures.py`, `[face]`는 `backend/tracker.py`가 읽고, `[click]`·`[select]`·`[calibration]`·`[scroll]`·`[keyboard]`·`[shortcuts]`는 서버가 `settings` 메시지로 확장에 보내 `core.js` `configure()`가 덮어쓴다. `core.js` `SETTINGS`의 숫자는 서버 값이 오기 전·테스트용 기본값이라 config.toml과 달라도 된다. 값을 하나 더 늘릴 때는 config.toml, `SETTINGS`, 쓰는 곳을 같이 고친다. 효과 비교 화면의 추천대로 쓰기는 `gaze_input`·`click_refit`·`[select] method`·필터만 확장 저장소(`choices`)에 덮어쓴다. 바로가기는 `SETTINGS`가 아니라 `SHORTCUTS` 배열(http/https만, 최대 9개), 내 추천 단어는 `MY_WORDS` 배열(`my_words.txt`).
+사용자가 바꿀 값은 모두 `config.toml`에 있다(뜻은 그 파일 주석). `[mouth]`·`[eyes]`는 `backend/gestures.py`, `[face]`는 `backend/tracker.py`가 읽고, `[click]`·`[select]`·`[calibration]`·`[scroll]`·`[keyboard]`·`[shortcuts]`는 서버가 `settings` 메시지로 확장에 보내 `core.js` `configure()`가 덮어쓴다. `core.js` `SETTINGS`의 숫자는 서버 값이 오기 전·테스트용 기본값이라 config.toml과 달라도 된다. 값을 하나 더 늘릴 때는 config.toml, `SETTINGS`, 쓰는 곳을 같이 고친다. 효과 비교 화면의 추천대로 쓰기는 `gaze_input`·`model`·`[select] method`·필터만 확장 저장소(`choices`)에 덮어쓴다. 바로가기는 `SETTINGS`가 아니라 `SHORTCUTS` 배열(http/https만, 최대 9개), 내 추천 단어는 `MY_WORDS` 배열(`my_words.txt`).
 
 config.toml 밖에 있는 값:
 | 값 | 위치 |
@@ -95,9 +95,9 @@ config.toml 밖에 있는 값:
 | 메뉴 버튼 글자 크기 | `extension/content.js` 스타일 `#overlay button{font}` |
 | 탭 카드 수, 추천 수 | `extension/content.js` `TABS_PER_PAGE`, `core.js` `suggest`의 `count` |
 | 보정 점·순서 | `extension/core.js` `CALIBRATION_POINTS`/`CALIBRATION_ORDER` |
+| 자세 바꾸기 단계·자세 보정 모델 | `extension/core.js` `POSE_STEPS`, `POSE_FEATURES`, `POSE_PENALTY`, `POSE_HUBER`, `POSE_CHUNK`/`POSE_BLOCK` |
 | 후보 탐색 반경 | `extension/content.js` `candidates()` |
 | 떨림 필터 목록·기본 | `extension/core.js` `FILTERS`, `DEFAULT_FILTER`(F 키로 순환) |
-| 드리프트 보정 | `extension/core.js` `DRIFT_GAIN`/`DRIFT_MAX_SIZE_PX`, 켜기는 content.js `CLICK_DRIFT` |
 | 눈 크기 경고 여유 | `extension/core.js` `EYE_MARGIN` |
 | 카메라 멈춤 판정·다시 열기 간격 | `backend/camera.py` `StallWatch` |
 
@@ -105,7 +105,8 @@ config.toml 밖에 있는 값:
 - content.js는 탭마다 `executeScript`로 주입되고 `__gazeInstalled`로 한 번만 설치된다. 확장을 새로고침해도 이미 열린 탭에는 옛 스크립트가 남으므로 페이지도 새로고침해야 한다.
 - Linux(Hyprland)에서는 팝업을 여는 것만으로 창 초점이 `WINDOW_ID_NONE`이 된다. 그래서 보정 중에는 초점을 따지지 않고(worker `calibrating()`, content `unfocused`), 팝업의 다시 보정은 `tabId`를 직접 받는다.
 - UniGaze 출력은 [pitch, yaw]지만 tracker가 [yaw, pitch]로 바꿔 보낸다. 보정·기록은 모두 [좌우, 위아래] 기준.
-- 회귀 입력은 시선 각도 2개뿐이다. 홍채·머리 값은 기록과 패널 표시용이다(입력으로 넣으면 9점에서 과적합했다).
+- 예전 방식(`model = "plain"`)의 회귀 입력은 시선 각도 2개뿐이다(머리 값을 넣으면 9점에서 과적합했다). 자세 보정 모델은 머리 값을 쓰지만 자세 바꾸기 단계로 자세가 달라진 표본을 모으고, 보정 때 본 범위 밖으로는 고치지 않는다(docs/agent/calibration.md).
+- 클릭 위치로 보정을 고치는 것은 사용자가 금지했다(2026-12-16). 클릭 기록은 효과 비교에서 재기만 한다.
 - 서버는 동시에 세션 1개만 받는다. 이전 연결 정리 중이면 `recoverable` 오류를 보내고 워커가 다시 시도한다.
 - 스크롤 모드에서는 `scroll` 이벤트가 `invalidate()`를 부르지 않는다(부르면 필터·입 클릭이 매번 끊긴다).
 - content.js의 `stopped` 메시지 처리는 워커가 보내지 않아 쓰이지 않는다. 워커 `stop()`은 `suspend`를 보내는데 content.js가 그 `message`를 표시하지 않는다.

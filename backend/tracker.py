@@ -110,7 +110,9 @@ def face_warp(points, camera, distortion):
             # 시선을 카메라 기준으로 되돌릴 때 쓰는 정규화 회전(행 = right, down, forward)과 얼굴 중심(카메라 기준 mm).
             # 보정 기록에도 남아서, 나중에 같은 기록으로 시선 입력 방식(정규화/카메라/평면)을 비교할 수 있다
             "normRotation": [round(float(v), 5) for v in transform.reshape(-1)],
-            "faceCenter": [round(float(v), 1) for v in center]}
+            "faceCenter": [round(float(v), 1) for v in center],
+            # 두 눈 가운데(눈꼬리 4개 평균, 카메라 기준 mm): 시선이 실제로 나가는 곳. 확장의 자세 보정 모델이 시선을 여기서 쏜다
+            "eyeCenter": [round(float(v), 1) for v in face_camera[:4].mean(axis=0)]}
     return warp, head
 
 

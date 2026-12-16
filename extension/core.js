@@ -5,7 +5,7 @@
   const SETTINGS = {
     click: {mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
     select: {dwell_ms: 300, switch_margin_px: 30, method: 'nearest', bayes_half_life_ms: 400, bayes_dwell_ms: 150, bayes_share: .35, bayes_sigma_px: 25, bayes_none_sigmas: 2},
-    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06, camera: 'estimated'},
+    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', model: 'pose', pose_round: true, pose_ms: 4500, camera: 'estimated'},
     scroll: {band: .25, min_px: 150, max_px: 1200},
     keyboard: {height: 75},
   };
@@ -46,6 +46,17 @@
   // 앞으로 한 바퀴 + 거꾸로 한 바퀴. 점마다 두 번 본 시각의 평균이 같아져서,
   // 시간이 지나며 천천히 밀리는 시선 값(드리프트)이 모든 점에 똑같이 더해진다 → 점 사이 관계가 틀어지지 않는다
   const CALIBRATION_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+  // 9점 뒤 '자세 바꾸기' 단계: 점 하나를 계속 보면서 시킨 대로 움직인다. 목표 점을 알기 때문에
+  // 고개 돌림·끄덕임·거리·기울임·눈 크기·자리 이동이 시선 값을 어떻게 비트는지 배울 수 있다(fitPose).
+  // 차례마다 다른 점: 화면 여러 곳에서 배우고, 효과 비교가 한 차례씩 빼고 맞혀 볼 때 다른 자리도 시험한다
+  const POSE_STEPS = [
+    {point: [.5, .5], move: 'turn', text: '점을 보면서 고개를 천천히 왼쪽·오른쪽으로 돌리세요'},
+    {point: [.1, .1], move: 'near', text: '점을 보면서 화면에 가까이 다가갔다가 뒤로 물러나세요'},
+    {point: [.9, .1], move: 'nod', text: '점을 보면서 고개를 천천히 위·아래로 끄덕이세요'},
+    {point: [.9, .9], move: 'squint', text: '점을 보면서 눈을 가늘게 떴다가 크게 떴다가 하세요'},
+    {point: [.1, .9], move: 'shift', text: '점을 보면서 몸을 왼쪽·오른쪽으로 옮겨 앉으세요'},
+    {point: [.5, .1], move: 'tilt', text: '점을 보면서 고개를 왼쪽·오른쪽으로 갸웃하세요'},
+  ];
   function solve(matrix, vector) {
     const a = matrix.map((row, i) => [...row, vector[i]]);
     for (let i = 0; i < a.length; i++) {
@@ -110,8 +121,6 @@
     const samples = points.filter(p => p.medians.length).map(p => ({target: p.target, gaze: average(p.medians)}));
     // 표본이 점 9개뿐이라 fit은 1차 회귀(+ smoothing이면 얇은 판 스플라인)를 쓰고, 점 하나씩 빼고 맞혀 보는 교차 검증 오차를 붙인다
     const model = fit(samples);
-    // 클릭 연속 보정(refitWithClicks)이 9점 표본에 클릭 표본을 더해 다시 맞추도록 남긴다
-    model.samples = samples;
     return model;
   }
   // 입력마다 평균 0, 표준편차 1로 맞춘 뒤 회귀 항을 만든다. 1차: 1, 각 입력. 2차: 거기에 두 입력의 곱을 모두 더한다
@@ -192,44 +201,267 @@
   function predict(model, gaze) {
     const row = features(gaze, model.mean, model.scale, model.degree || 1);
     const z = row.slice(1, 3);
-    return model.coefficients.map((c, axis) => c.reduce((sum, v, k) => sum + v * row[k], 0) + (model.offset?.[axis] || 0)
+    return model.coefficients.map((c, axis) => c.reduce((sum, v, k) => sum + v * row[k], 0)
       + (model.weights?.[axis].reduce((sum, w, i) => sum + w * bend(z, model.centers[i]), 0) || 0));
   }
-  // ── 클릭 연속 보정 ──
-  // 작은 요소를 클릭했다면 그 순간 그 요소 가운데쯤을 보고 있었다고 본다. 클릭 하나 → 보정 표본 {gaze, target(화면 비율)}.
-  // 큰 요소(click_max_px 초과)는 어디를 봤는지 몰라 쓰지 않는다. gaze는 대상이 고정되던 순간의 시선 입력
-  function clickSample(gaze, rect, screen, cal = SETTINGS.calibration) {
-    if (!Array.isArray(gaze) || !gaze.every(Number.isFinite)) return null;
-    if (rect[2] > cal.click_max_px || rect[3] > cal.click_max_px) return null;
-    return {gaze, target: [(rect[0] + rect[2] / 2) / screen[0], (rect[1] + rect[3] / 2) / screen[1]]};
-  }
-  // 보정 모델에서 맞춘 값(계수·휘는 항)만 바꾸고 나머지(방식·오차·머리 상태 등)는 그대로 둔다
-  const FIT_KEYS = ['mean', 'scale', 'coefficients', 'degree', 'penalty', 'centers', 'weights', 'smoothing'];
-  // 9점 표본 + 최근 클릭 표본(최대 click_samples개, 오래된 것부터 잊는다)으로 다시 맞춘다.
-  // fit()은 표본 16개부터 2차 회귀로 넘어가므로 9점 보정과 같은 스플라인(또는 1차)을 직접 쓴다.
-  // 받아들이는 조건 두 가지(아니면 9점 모델로 돌아간다):
-  // 1. 클릭 하나씩 빼고 다시 맞춰 뺀 클릭을 맞혀 본 오차가 9점 모델의 클릭 오차보다 작다(클릭끼리 서로 맞는지)
-  // 2. 원래 9점 오차가 click_guard(화면 비율)보다 더 커지지 않는다(잘못 누른 클릭이 보정을 망치지 않게)
-  function refitWithClicks(model, clicks, cal = SETTINGS.calibration) {
-    const base = model.samples;
-    if (!Array.isArray(base) || base.length < 9) return {model, accepted: false};
-    const recent = cal.click_samples > 0 ? clicks.slice(-cal.click_samples) : [];
-    const train = samples => cal.smoothing > 0 ? spline(samples, cal.smoothing) : regression(samples, 1);
-    const baseOnly = train(base);
-    const before = rms(baseOnly, base);
-    let next = null, after = Infinity, held = Infinity, plain = Infinity;
-    if (recent.length >= 2) {
-      try {
-        next = train([...base, ...recent]); after = rms(next, base);
-        plain = rms(baseOnly, recent);
-        held = Math.sqrt(recent.reduce((sum, c, i) => sum + rms(train([...base, ...recent.filter((_, j) => j !== i)]), [c]) ** 2, 0) / recent.length);
-      } catch { next = null; }
+  // 프레임 하나 → 화면 비율 [x, y]. 자세 보정 모델은 프레임의 정규화 시선·머리 값을 쓰고, 기존 모델은 고른 시선 입력(frame.gaze)만 쓴다.
+  // 쓸 값이 없으면 null
+  function predictFrame(model, frame) {
+    if (model?.kind === 'pose') {
+      const sample = poseInput(frame);
+      return sample ? posePredictWith(model, model.params, sample) : null;
     }
-    const accepted = next !== null && held < plain && after <= before + cal.click_guard;
-    const chosen = accepted ? next : baseOnly;
-    const result = {...model, clicks: recent};
-    for (const key of FIT_KEYS) { if (key in chosen) result[key] = chosen[key]; else delete result[key]; }
-    return {model: result, accepted, before, after, held, plain};
+    return Array.isArray(frame?.gaze) ? predict(model, frame.gaze) : null;
+  }
+  // ── 자세 보정 모델 ──
+  // 시선 모델(UniGaze)의 정규화 각도를 직접 고쳐서 기하로 화면까지 간다. 9점 보정만 하면 머리를 고정한 채 배우므로
+  // 고개를 돌리거나 자리를 옮기거나 눈을 가늘게 뜨면 어긋난다. 그래서 '자세 바꾸기' 단계(점을 보며 고개·거리·눈 크기를 바꾼다)의 표본으로
+  // 그런 변화가 시선 값을 어떻게 비트는지 함께 배운다. 클릭 위치는 쓰지 않는다(보정은 보정 화면의 점으로만 한다).
+  //   1. 정규화 각도 고치기: 각도' = (1 + 기울기)·각도 + 치우침 + Σ 계수·자세 특징(눈 뜬 정도, 고개 좌우·위아래 각도)
+  //   2. 카메라 기준으로 되돌리기: 정규화 회전의 전치를 곱한다(backend/gaze_geometry.py와 같은 계산)
+  //   3. 눈(두 눈 가운데)에서 나간 시선이 카메라 평면(z = 0)과 만나는 점. 깊이는 κ배로 고친다:
+  //      카메라 초점거리 추정이나 얼굴 크기가 평균과 다르면 거리가 통째로 몇 % 틀리고, 그러면 가까이·멀리 앉을 때 교점이 밀린다
+  //   4. 교점(mm) → 화면 비율: 1차(어파인)
+  // 맞추기는 레벤버그-마콰르트(수치 미분) + 능형 벌점. 자세가 안 변한 표본만 있으면 벌점 때문에 고치는 항이 0 근처에 남아 평면 교점 1차 회귀와 같아진다
+  // 특징: 눈 뜬 정도, 고개 좌우·위아래 각도(°), 카메라에서 본 얼굴 위치 각도(°, 좌우·위아래).
+  // 시선 모델이 비뚤어지는 건 '카메라에서 본 고개 각도'에 달렸는데, 고개는 그대로 두고 자리만 옮겨도 그 각도가 바뀐다. 두 각도의 1차 조합이 그걸 나타낸다
+  const POSE_FEATURES = ['openness', 'yaw', 'pitch', 'side', 'height'];
+  // 특징이 이보다 덜 변했으면 표준화할 때 이 값으로 나눈다: 거의 안 변한 특징의 계수가 커지지 않게
+  const POSE_FEATURE_FLOOR = {openness: .05, yaw: 3, pitch: 3, side: 3, height: 3};
+  // 능형 벌점(값이 클수록 0으로 붙잡는다). 단위: 화면 비율 오차² 하나와 계수² 하나를 같은 무게로 본다
+  const POSE_PENALTY = {bias: 2, gain: 4, feature: 2, depth: 4, origin: 20};
+  const POSE_HUBER = .04; // 오차가 이 화면 비율보다 큰 표본은 무게를 줄인다(그 순간 딴 데를 봤을 수 있다)
+  function poseFeature(sample, name) {
+    if (name === 'openness') return sample.openness;
+    if (name === 'yaw') return sample.head?.[3];
+    if (name === 'pitch') return sample.head?.[2];
+    const o = sample.origin;
+    return Math.atan2(name === 'side' ? o[0] : o[1], o[2]) * 180 / Math.PI;
+  }
+  // 보정 기록 하나 → 자세 보정 표본. 필요한 값(정규화 시선, 정규화 회전, 눈 위치)이 없으면 null
+  function poseSample(record, target) {
+    const gaze = record.inputs?.normalized || record.gazeNormalized;
+    const rotation = record.rotation, origin = record.eye || record.face;
+    if (!Array.isArray(gaze) || gaze.length !== 2 || !gaze.every(Number.isFinite)) return null;
+    if (!Array.isArray(rotation) || rotation.length !== 9 || !rotation.every(Number.isFinite)) return null;
+    if (!Array.isArray(origin) || origin.length !== 3 || !origin.every(Number.isFinite) || origin[2] <= 0) return null;
+    return {target, gaze, rotation, origin, openness: Number.isFinite(record.openness) ? record.openness : null, head: Array.isArray(record.head) ? record.head : null};
+  }
+  // 프레임(서버가 보낸 값) → 자세 보정 표본 모양. 예측할 때 쓴다
+  function poseInput(frame) {
+    return poseSample({inputs: {normalized: frame.gazeNormalized || frame.gaze}, rotation: frame.normRotation, eye: frame.eyeCenter, face: frame.faceCenter,
+      openness: frame.openness, head: Number.isFinite(frame.headPitch) ? [frame.headRoll, frame.headDistance, frame.headPitch, frame.headYaw] : null}, null);
+  }
+  // 기록들(같은 점, 같은 차례) → 중앙값 표본 하나. 정규화 회전·눈 위치는 가운데 기록 것을 쓴다
+  function poseMedian(records, target) {
+    const samples = records.map(r => poseSample(r, target)).filter(Boolean);
+    if (!samples.length) return null;
+    const middle = samples[Math.floor(samples.length / 2)];
+    const pick = values => values.length ? median(values) : null;
+    // 기존 방식과 같은 기록으로 비교하도록 세 시선 입력의 중앙값도 남긴다
+    const inputs = {};
+    for (const kind of Object.keys(GAZE_INPUTS)) {
+      const values = records.map(r => r.inputs?.[kind]).filter(v => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite));
+      if (values.length) inputs[kind] = [0, 1].map(k => median(values.map(v => v[k])));
+    }
+    return {...middle, inputs, gaze: [0, 1].map(k => median(samples.map(s => s.gaze[k]))),
+      openness: pick(samples.map(s => s.openness).filter(Number.isFinite)),
+      head: middle.head && samples.every(s => s.head) ? middle.head.map((_, k) => median(samples.map(s => s.head[k]))) : middle.head};
+  }
+  // 보정 기록(content.js calibration.log, 효과 비교의 calibrations 기록) → 자세 보정 표본들.
+  // 9점: 차례(step)마다 중앙값 하나(group = 'p' + 점 번호). 자세 바꾸기: 차례마다 POSE_CHUNK개씩 묶어 중앙값(group = 'm' + 차례)
+  const POSE_CHUNK = 6, POSE_BLOCK = 3;
+  function poseSamples(records, points = CALIBRATION_POINTS, poseTargets = POSE_STEPS.map(s => s.point)) {
+    const groups = new Map();
+    for (const r of records) {
+      const key = Number.isInteger(r.pose) ? `m${r.pose}` : Number.isInteger(r.point) ? `s${r.step}` : null;
+      if (key === null) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(r);
+    }
+    const samples = [];
+    for (const [key, list] of groups) {
+      if (key[0] === 's') {
+        const point = list[0].point, sample = poseMedian(list, points[point]);
+        if (sample) samples.push({...sample, group: `p${point}`});
+        continue;
+      }
+      const step = Number(key.slice(1)), target = poseTargets[step];
+      if (!target) continue;
+      const chunks = Math.floor(list.length / POSE_CHUNK);
+      for (let c = 0; c < chunks; c++) {
+        const sample = poseMedian(list.slice(c * POSE_CHUNK, (c + 1) * POSE_CHUNK), target);
+        // half: 0.5초쯤(POSE_BLOCK 묶음) 조각마다 번갈아 0·1. 효과 비교가 한쪽 조각들로 맞추고 다른 쪽을 맞혀 본다.
+        // 앞뒤 절반으로 나누면 한쪽 방향(왼쪽으로만 돌림 등)만 보고 반대쪽을 맞히게 돼서, 실제로 쓸 때(양쪽 다 배운 상태)보다 훨씬 나쁘게 나온다
+        if (sample) samples.push({...sample, group: `m${step}`, half: Math.floor(c / POSE_BLOCK) % 2});
+      }
+    }
+    return samples;
+  }
+  function pitchYawVector(pitch, yaw) { return [Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch), Math.cos(pitch) * Math.cos(yaw)]; }
+  // 매개변수 배열의 자리
+  const POSE_LAYOUT = (() => {
+    const at = {bias: 0, gain: 2, feature: 4};
+    at.depth = at.feature + 2 * POSE_FEATURES.length;
+    at.origin = at.depth + 1;
+    at.affine = at.origin + 1;
+    at.size = at.affine + 6;
+    return at;
+  })();
+  // 표본 하나의 카메라 평면 교점(100mm 단위). 시선이 평면과 거의 나란하면 null
+  function posePlane(model, params, sample) {
+    const at = POSE_LAYOUT;
+    let [yaw, pitch] = sample.gaze;
+    // 보정 때 본 범위 밖으로는 늘려 쓰지 않는다(본 적 없는 자세에서 고치는 항이 커지지 않게): 범위 끝 값으로 자른다
+    const z = POSE_FEATURES.map((name, k) => {
+      const v = poseFeature(sample, name);
+      if (!Number.isFinite(v)) return 0;
+      const [low, high] = model.featureRange[k];
+      return (Math.min(high, Math.max(low, v)) - model.featureMean[k]) / model.featureScale[k];
+    });
+    yaw = (1 + params[at.gain]) * yaw + params[at.bias] + z.reduce((sum, v, k) => sum + v * params[at.feature + k], 0);
+    pitch = (1 + params[at.gain + 1]) * pitch + params[at.bias + 1] + z.reduce((sum, v, k) => sum + v * params[at.feature + POSE_FEATURES.length + k], 0);
+    const n = pitchYawVector(pitch, yaw), R = sample.rotation;
+    // 정규화 회전(행 = right, down, forward)의 전치를 곱한다
+    const v = [0, 1, 2].map(i => R[i] * n[0] + R[3 + i] * n[1] + R[6 + i] * n[2]);
+    if (v[2] < .2) return null;
+    // 눈 위치: 정규화 'down' 축으로 origin 매개변수(10mm 단위)만큼 옮길 수 있다(얼굴 중심을 받았을 때 눈까지의 차이를 배운다)
+    const shift = params[at.origin] * 10;
+    const o = [0, 1, 2].map(i => sample.origin[i] + R[3 + i] * shift);
+    const depth = Math.exp(params[at.depth]) * o[2];
+    return [(o[0] - depth * v[0] / v[2]) / 100, (o[1] - depth * v[1] / v[2]) / 100];
+  }
+  function posePredictWith(model, params, sample) {
+    const p = posePlane(model, params, sample);
+    if (!p) return null;
+    const a = params.slice(POSE_LAYOUT.affine);
+    return [a[0] + a[1] * p[0] + a[2] * p[1], a[3] + a[4] * p[0] + a[5] * p[1]];
+  }
+  function posePredict(model, sample) { return posePredictWith(model, model.params, sample); }
+  function poseResiduals(model, params, samples, weights) {
+    const out = [];
+    samples.forEach((s, i) => {
+      const p = posePredictWith(model, params, s);
+      const w = Math.sqrt(weights[i]);
+      if (!p) { out.push(w * 1, w * 1); return; } // 교점이 없으면 큰 오차로 친다
+      out.push(w * (p[0] - s.target[0]), w * (p[1] - s.target[1]));
+    });
+    const at = POSE_LAYOUT, P = POSE_PENALTY;
+    const ridge = (k, penalty) => out.push(Math.sqrt(penalty) * params[k]);
+    ridge(at.bias, P.bias); ridge(at.bias + 1, P.bias);
+    ridge(at.gain, P.gain); ridge(at.gain + 1, P.gain);
+    for (let k = 0; k < 2 * POSE_FEATURES.length; k++) ridge(at.feature + k, P.feature);
+    ridge(at.depth, P.depth); ridge(at.origin, P.origin);
+    return out;
+  }
+  // 레벤버그-마콰르트. 미분은 앞뒤 차분으로 구한다(매개변수 16개, 표본 수백 개라 충분히 빠르다)
+  function poseSolve(model, params, samples, weights, iterations = 40) {
+    let r = poseResiduals(model, params, samples, weights);
+    let cost = r.reduce((sum, v) => sum + v * v, 0), lambda = 1e-3;
+    for (let iteration = 0; iteration < iterations; iteration++) {
+      const J = params.map((_, k) => {
+        const h = 1e-5, up = [...params], down = [...params];
+        up[k] += h; down[k] -= h;
+        const a = poseResiduals(model, up, samples, weights), b = poseResiduals(model, down, samples, weights);
+        return a.map((v, i) => (v - b[i]) / (2 * h));
+      });
+      const g = J.map(col => col.reduce((sum, v, i) => sum + v * r[i], 0));
+      const H = J.map(a => J.map(b => a.reduce((sum, v, i) => sum + v * b[i], 0)));
+      let improved = false;
+      for (let tries = 0; tries < 8 && !improved; tries++) {
+        let step;
+        try { step = solve(H.map((row, i) => row.map((v, j) => v + (i === j ? lambda * (H[i][i] + 1e-9) : 0))), g.map(v => -v)); }
+        catch { lambda *= 10; continue; }
+        const next = params.map((v, k) => v + step[k]);
+        const nr = poseResiduals(model, next, samples, weights);
+        const nc = nr.reduce((sum, v) => sum + v * v, 0);
+        if (nc < cost) { improved = cost - nc > 1e-12 * cost; params = next; r = nr; cost = nc; lambda = Math.max(lambda / 3, 1e-7); if (!improved) return params; }
+        else lambda *= 10;
+      }
+      if (!improved) break;
+    }
+    return params;
+  }
+  // 자세 보정 표본들 → 모델. 9점 보정 표본만 있어도 된다(자세 항은 벌점 때문에 0 근처)
+  // start: 이미 맞춘 모델을 주면 그 표준화와 매개변수에서 시작한다(교차 검증이 빨라진다)
+  function fitPose(samples, start = null) {
+    if (samples.length < 9) throw new Error('보정 자료가 부족합니다.');
+    if (start) return finishPose({kind: 'pose', featureMean: start.featureMean, featureScale: start.featureScale, featureRange: start.featureRange}, [...start.params], samples);
+    const featureMean = [], featureScale = [], featureRange = [];
+    for (const name of POSE_FEATURES) {
+      const values = samples.map(s => poseFeature(s, name)).filter(Number.isFinite);
+      const mean = values.length ? values.reduce((a, b) => a + b, 0) / values.length : 0;
+      const spread = values.length ? Math.sqrt(values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / values.length) : 0;
+      featureMean.push(mean); featureScale.push(Math.max(spread, POSE_FEATURE_FLOOR[name]));
+      featureRange.push(values.length ? [Math.min(...values), Math.max(...values)] : [mean, mean]);
+    }
+    const model = {kind: 'pose', featureMean, featureScale, featureRange};
+    let params = new Array(POSE_LAYOUT.size).fill(0);
+    // 시작값: 고치는 항 0에서 교점 → 화면 1차 회귀
+    const planes = samples.map(s => posePlane(model, params, s));
+    const usable = samples.filter((_, i) => planes[i]);
+    if (usable.length < 9) throw new Error('시선 좌표 계산에 실패했습니다. 다시 보정해 주세요.');
+    const rows = usable.map(s => [1, ...posePlane(model, params, s)]);
+    const spread = [1, 2].map(k => { const values = rows.map(r => r[k]); const m = values.reduce((a, b) => a + b, 0) / values.length; return Math.sqrt(values.reduce((sum, v) => sum + (v - m) ** 2, 0) / values.length); });
+    if (spread.some(x => x < .05)) throw new Error('시선 변화가 부족합니다. 조명과 카메라 위치를 확인하세요.');
+    const gram = [0, 1, 2].map(i => [0, 1, 2].map(j => rows.reduce((sum, r) => sum + r[i] * r[j], 0)));
+    const affine = [0, 1].map(k => solve(gram, [0, 1, 2].map(j => rows.reduce((sum, r, i) => sum + r[j] * usable[i].target[k], 0))));
+    params.splice(POSE_LAYOUT.affine, 6, ...affine[0], ...affine[1]);
+    return finishPose(model, params, samples);
+  }
+  function finishPose(model, params, samples) {
+    // 9점 표본과 자세 바꾸기 표본이 같은 무게가 되게 한다(자세 바꾸기 표본이 훨씬 많다)
+    const nine = samples.filter(s => s.group?.[0] !== 'm').length, moved = samples.length - nine;
+    let weights = samples.map(s => s.group?.[0] === 'm' ? nine / Math.max(moved, 1) : 1);
+    const base = [...weights];
+    for (let round = 0; round < 3; round++) {
+      params = poseSolve(model, params, samples, weights);
+      // 후버 무게: 크게 빗나간 표본은 덜 믿는다
+      weights = samples.map((s, i) => {
+        const p = posePredictWith(model, params, s);
+        const e = p ? Math.hypot(p[0] - s.target[0], p[1] - s.target[1]) : 1;
+        return base[i] * (e <= POSE_HUBER ? 1 : POSE_HUBER / e);
+      });
+    }
+    model.params = params;
+    model.degree = 1;
+    model.error = poseRms(model, samples.filter(s => s.group?.[0] !== 'm'));
+    return model;
+  }
+  function poseRms(model, samples) {
+    if (!samples.length) return NaN;
+    return Math.sqrt(samples.reduce((sum, s) => {
+      const p = posePredictWith(model, model.params, s);
+      return sum + (p ? (p[0] - s.target[0]) ** 2 + (p[1] - s.target[1]) ** 2 : 1);
+    }, 0) / samples.length);
+  }
+  // 한 묶음씩 빼고 맞춘 뒤 뺀 묶음을 맞혀 본 오차(RMS, 화면 비율). folds: [[시험 표본들], ...], 나머지로 맞춘다
+  function poseHeldOut(samples, folds, start = null) {
+    if (!folds.length) return NaN;
+    let sum = 0, count = 0;
+    for (const test of folds) {
+      const held = new Set(test);
+      let model;
+      try { model = fitPose(samples.filter(s => !held.has(s)), start); } catch { return Infinity; }
+      sum += poseRms(model, test) ** 2 * test.length; count += test.length;
+    }
+    return Math.sqrt(sum / count);
+  }
+  // 9점은 점 하나씩(두 바퀴 함께) 뺀다
+  function pointFolds(samples) {
+    const groups = [...new Set(samples.filter(s => s.group?.[0] === 'p').map(s => s.group))];
+    return groups.map(group => samples.filter(s => s.group === group));
+  }
+  // 자세 바꾸기는 모든 차례의 앞 절반으로 맞추고 뒤 절반을 맞혀 보고, 그 반대도 한다
+  function halfFolds(samples) {
+    const moved = samples.filter(s => s.group?.[0] === 'm');
+    return [0, 1].map(half => moved.filter(s => s.half === half)).filter(fold => fold.length);
+  }
+  function fitPoseRecords(records) {
+    const samples = poseSamples(records);
+    const model = fitPose(samples);
+    model.crossError = poseHeldOut(samples, pointFolds(samples), model);
+    return model;
   }
   class Blink {
     constructor() { this.reset(); this.cooldown = 0; }
@@ -505,18 +737,6 @@
     if (openness < range[0] - EYE_MARGIN) return 'small';
     return null;
   }
-  // 클릭으로 드리프트 고치기: 클릭한 요소를 보고 있었다고 보고, 예측 위치와 요소 가운데의 차이만큼 오프셋을 옮긴다
-  const DRIFT_GAIN = .5;         // 차이의 절반만 옮긴다: 한 번 잘못 본 클릭에 크게 흔들리지 않게
-  const DRIFT_MAX_SIZE_PX = 200; // 요소가 이 방향으로 이보다 길면 어디를 봤는지 알 수 없어 그 방향은 고치지 않는다
-  // offset: 화면 비율 단위 [x, y], gaze·rect: 화면 픽셀, screen: [가로, 세로] 픽셀
-  function correctDrift(offset, gaze, rect, screen) {
-    const center = [rect[0] + rect[2] / 2, rect[1] + rect[3] / 2];
-    return [0, 1].map(k => {
-      const current = offset?.[k] || 0;
-      if (rect[2 + k] > DRIFT_MAX_SIZE_PX) return current;
-      return current + DRIFT_GAIN * (center[k] - gaze[k]) / screen[k];
-    });
-  }
   // 가상 키보드 추천: entries는 자주 쓰는 순서의 [{word, key}] (key = 자모로 푼 단어).
   // 자모 단위로 앞부분을 비교해서 '학'까지 쳤을 때 '하고'도 나온다(받침이 다음 글자로 넘어갈 수 있다).
   // 다만 친 글자 그대로 시작하는 단어('학교')를 앞에 둔다. text = 입력칸에 보이는 조합 중인 글자
@@ -559,6 +779,6 @@
   function distanceToRect(x, y, rect) {
     return Math.hypot(Math.max(rect[0] - x, 0, x - rect[0] - rect[2]), Math.max(rect[1] - y, 0, y - rect[1] - rect[3]));
   }
-  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
+  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, fit, predict, predictFrame, POSE_STEPS, POSE_FEATURES, poseSample, poseInput, poseSamples, fitPose, fitPoseRecords, posePredict, poseRms, poseHeldOut, pointFolds, halfFolds, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
   if (typeof module !== 'undefined') module.exports = globalThis.GazeCore;
 })();

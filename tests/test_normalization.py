@@ -47,6 +47,16 @@ class NormalizationTests(unittest.TestCase):
         points, camera, _ = self.fixture([0, .1, 0])
         self.assertAlmostEqual(face_warp(points, camera, np.zeros(5))[1]["headYaw"], -5.7, delta=.1)
 
+    def test_eye_center_is_reported_for_the_pose_model(self):
+        # 자세 보정 모델은 시선을 두 눈 가운데(눈꼬리 4개 평균)에서 쏜다
+        pose = [.08, -.15, .03]
+        points, camera, _ = self.fixture(pose)
+        _, head = face_warp(points, camera, np.zeros(5))
+        rotation = cv2.Rodrigues(np.array(pose))[0]
+        eyes = ((rotation @ FACE_3D.T).T + np.array([15., 5., 620.]))[:4].mean(axis=0)
+        np.testing.assert_allclose(head["eyeCenter"], eyes, atol=.2)
+        self.assertLess(head["eyeCenter"][1], head["faceCenter"][1])  # 눈은 얼굴 중심보다 위(y가 작다)
+
     def test_iris_offset_is_measured_in_eye_widths(self):
         points = np.zeros((478, 2))
         points[[33, 133, 362, 263]] = [[100, 200], [140, 200], [180, 200], [220, 200]]
