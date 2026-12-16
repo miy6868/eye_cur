@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -462,4 +462,43 @@ test('click refit keeps only the last click_samples clicks', () => {
   SETTINGS.calibration.click_samples = 0;
   assert.equal(refitWithClicks(model, clicks).model.clicks.length, 0);
   SETTINGS.calibration.click_samples = saved;
+});
+
+const seen = (id, distance) => ({id, distance, rect: [0, 0, 20, 20]});
+
+test('BayesSelector picks the element looked at after enough evidence', () => {
+  const selector = new BayesSelector();
+  assert.equal(selector.update([seen('a', 0), seen('b', 40)], 0), null);
+  let chosen = null;
+  for (let t = 110; t <= 440; t += 110) chosen = selector.update([seen('a', 0), seen('b', 40)], t);
+  assert.equal(chosen.id, 'a');
+});
+
+test('BayesSelector does not jump on one noisy frame between small neighbours', () => {
+  const selector = new BayesSelector();
+  let t = 0;
+  for (; t < 1000; t += 110) selector.update([seen('a', 5), seen('b', 30)], t);
+  // 떨림으로 한 프레임만 b가 더 가깝다: 가까운 순(머무름 50ms)이면 바뀔 수 있지만 쌓인 증거는 a가 크다
+  assert.equal(selector.update([seen('b', 5), seen('a', 30)], t).id, 'a');
+  // 계속 b를 보면 따라간다
+  let chosen;
+  for (t += 110; t < 2500; t += 110) chosen = selector.update([seen('b', 5), seen('a', 30)], t);
+  assert.equal(chosen.id, 'b');
+});
+
+test('BayesSelector keeps nothing selected while looking at empty space', () => {
+  const selector = new BayesSelector();
+  let chosen = null;
+  for (let t = 0; t < 1000; t += 110) chosen = selector.update([seen('far', 150)], t, 30);
+  assert.equal(chosen, null);
+});
+
+test('BayesSelector waits among equally close elements and drops vanished ones', () => {
+  const selector = new BayesSelector();
+  let chosen = null;
+  for (let t = 0; t < 1000; t += 110) chosen = selector.update([seen('a', 10), seen('b', 10), seen('c', 10)], t);
+  assert.equal(chosen, null);
+  for (let t = 1000; t < 2000; t += 110) chosen = selector.update([seen('a', 0), seen('b', 60)], t);
+  assert.equal(chosen.id, 'a');
+  assert.equal(selector.update([seen('b', 60)], 2100), null);
 });

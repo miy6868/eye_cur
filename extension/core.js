@@ -4,7 +4,7 @@
   // 여기 숫자는 서버 값이 오기 전·테스트에서 쓰는 기본값이다(config.toml과 같게 둔다). 각 값의 뜻은 config.toml 주석
   const SETTINGS = {
     click: {mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
-    select: {dwell_ms: 300, switch_margin_px: 30},
+    select: {dwell_ms: 300, switch_margin_px: 30, method: 'nearest', bayes_half_life_ms: 400, bayes_dwell_ms: 150, bayes_share: .35, bayes_sigma_px: 25, bayes_none_sigmas: 2},
     calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06},
     scroll: {band: .25, min_px: 150, max_px: 1200},
     keyboard: {height: 75},
@@ -382,6 +382,67 @@
       return this.selected;
     }
   }
+  // 증거 누적 선택(BayesGaze, Li et al. CHI 2021을 단순화): 프레임마다 "이 요소를 보고 있을 확률"을 구해 시간만큼 쌓고,
+  // 쌓인 증거가 가장 크고 충분하면 고른다. 1등이 한 번 바뀌면 처음부터 다시 재는 NearestSelector와 달리
+  // 떨림으로 잠깐 옆 요소가 더 가까워져도 쌓인 증거는 남아서, 작은 요소가 붙어 있을 때 선택이 덜 튄다.
+  // - 가능도: exp(-d²/2σ²), σ = bayes_sigma_px(필터 거친 시선의 떨림 크기). d는 요소를 안쪽으로 줄인 상자까지 거리:
+  //   테두리까지 거리(0 = 안)만 쓰면 붙어 있는 작은 버튼 여럿이 거의 같은 확률이 되어 고르지 못했다. 짧은 변의 40%씩 줄여서
+  //   가운데에 가까울수록 확률이 크다(긴 링크는 가로로 긴 띠가 남는다). 보정 오차는 쓰지 않는다: 오차 대부분이 일정한 치우침이라 구분에 도움이 안 된다
+  // - '아무것도 안 봄': 모든 요소가 bayes_none_sigmas·σ보다 멀면 이쪽이 커져 빈 곳을 볼 때 먼 요소가 뽑히지 않는다
+  // - 쌓인 증거는 bayes_half_life_ms마다 반으로 줄어(최근 시선 위주) 다른 요소로 옮겨 가면 따라간다
+  // - 고르는 조건: 1등의 증거(확률 × ms)가 bayes_dwell_ms 이상이고, 전체 증거 중 몫이 bayes_share 이상
+  function shrink([x, y, w, h]) {
+    const inset = Math.min(w, h) * .4;
+    return [x + inset, y + inset, Math.max(0, w - 2 * inset), Math.max(0, h - 2 * inset)];
+  }
+  class BayesSelector {
+    constructor() { this.reset(); }
+    reset() {
+      this.evidence = new Map(); // id → {value(ms), item}
+      this.time = null;
+      this.selected = null;
+    }
+    // items: 후보(거리순, distance px, rect), now: ms, point: 시선 [x, y] px(없으면 테두리 거리 distance를 쓴다)
+    update(items, now, point = null) {
+      const s = SETTINGS.select;
+      // 프레임 간격이 크면(탭 전환 등) 한 프레임이 증거를 독차지하지 않게 자른다
+      const dt = this.time === null ? 100 : Math.min(Math.max(now - this.time, 0), 300);
+      this.time = now;
+      const keep = Math.pow(.5, dt / s.bayes_half_life_ms);
+      for (const [id, entry] of this.evidence) {
+        entry.value *= keep;
+        if (entry.value < .5) this.evidence.delete(id);
+      }
+      const sigma = s.bayes_sigma_px;
+      const likelihood = d => Math.exp(-(d * d) / (2 * sigma * sigma));
+      const none = likelihood(s.bayes_none_sigmas * sigma);
+      const far = items.map(item => Array.isArray(point) && Array.isArray(item.rect) ? distanceToRect(point[0], point[1], shrink(item.rect)) : item.distance);
+      const total = items.reduce((sum, item, i) => sum + likelihood(far[i]), none);
+      items.forEach((item, i) => {
+        const entry = this.evidence.get(item.id) || {value: 0};
+        entry.value += likelihood(far[i]) / total * dt;
+        entry.item = item; // 최신 위치 정보
+        this.evidence.set(item.id, entry);
+      });
+      // 지금 후보에 없는 요소(스크롤로 사라짐)는 고르지 않는다
+      const present = new Set(items.map(item => item.id));
+      let leader = null, sum = 0;
+      for (const [id, entry] of this.evidence) {
+        if (!present.has(id)) continue;
+        sum += entry.value;
+        if (!leader || entry.value > leader.value) leader = entry;
+      }
+      if (this.selected && !present.has(this.selected.id)) this.selected = null;
+      if (this.selected) this.selected = this.evidence.get(this.selected.id).item;
+      if (leader && leader.value >= s.bayes_dwell_ms && leader.value / sum >= s.bayes_share) this.selected = leader.item;
+      return this.selected;
+    }
+    // 정보 표시·기록용: 요소별 쌓인 증거 몫
+    shares() {
+      const total = [...this.evidence.values()].reduce((sum, e) => sum + e.value, 0) || 1;
+      return [...this.evidence.entries()].map(([id, e]) => ({id, share: e.value / total})).sort((a, b) => b.share - a.share);
+    }
+  }
   // 눈 크기 경고: 보정할 때 눈 열림 범위(5~95%)를 벗어나면 예측이 틀어지기 쉬우므로 알려 준다.
   // 아래를 보면 눈이 자연스럽게 작아지므로 고정 기준 대신 보정 때 범위를 쓴다
   const EYE_MARGIN = .05; // 범위를 이만큼 넘어야 경고: 경계에서 메시지가 깜빡이지 않게
@@ -451,6 +512,6 @@
   function distanceToRect(x, y, rect) {
     return Math.hypot(Math.max(rect[0] - x, 0, x - rect[0] - rect[2]), Math.max(rect[1] - y, 0, y - rect[1] - rect[3]));
   }
-  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
+  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
   if (typeof module !== 'undefined') module.exports = globalThis.GazeCore;
 })();

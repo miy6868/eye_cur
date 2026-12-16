@@ -5,14 +5,22 @@
   const CLICK_DRIFT = false;
   // 시연 게임용: 로컬 서버의 /demo 페이지에만 시선 좌표를 넘긴다(다른 사이트는 사용자의 시선 위치를 못 본다)
   const DEMO_PAGE = ['127.0.0.1', 'localhost'].includes(location.hostname) && location.port === '8765' && location.pathname.startsWith('/demo');
-  const {gazeInput, selectGaze, clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+  const {gazeInput, selectGaze, clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
   const usesMouth = () => CLICK.mode !== 'eyes';
   const seconds = ms => (ms / 1000).toFixed(1);
   const clickHint = () => usesMouth() ? `입을 ${seconds(CLICK.mouth_min_ms)}~${seconds(CLICK.mouth_max_ms)}초 벌렸다 다무세요` : `양눈을 ${seconds(CLICK.eyes_min_ms)}~${seconds(CLICK.eyes_max_ms)}초 감았다 뜨세요`;
-  const nearest = new NearestSelector();
+  // 대상 고르기: config [select] method("nearest" 가까운 순 머무름 / "bayes" 증거 누적). 정보 표시를 켜면 B 키로 바꿔 볼 수 있다
+  const selectors = {nearest: {name: '가까운 순', create: () => new NearestSelector()}, bayes: {name: '증거 누적', create: () => new BayesSelector()}};
+  let selectMethod = null, nearest = null;
+  function useSelector(method) {
+    selectMethod = selectors[method] ? method : 'nearest';
+    nearest = selectors[selectMethod].create();
+  }
+  useSelector(SETTINGS.select.method);
+  let selectSwitches = 0, lastSelectedId = null; // 클릭 사이에 선택이 몇 번 바뀌었는지(클릭 기록용: 적을수록 덜 튄다)
   // F 키로 순환하는 떨림 제거 필터. '끔'이면 원본 점을 그대로 쓴다
   const filterChoices = [
     {name: '끔', create: () => null},
@@ -105,7 +113,7 @@
   // 화면 위 실제 크기로 적는다(사이트마다 다른 페이지 확대에 흔들리지 않게). 비교는 core.js sameLayout
   function geometry() { return [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio), screenX, screenY, visualViewport?.scale || 1].join(','); }
   function start(message = {}) {
-    if (message.settings) configure(message.settings);
+    if (message.settings) { configure(message.settings); useSelector(SETTINGS.select.method); }
     end(); currentContext = message.context; running = true; model = null; resetFilter(); clicker = usesMouth() ? new MouthClick() : new Blink();
     ids = new WeakMap(); idNumber = 0; lastStatus = ''; lastFrame = performance.now();
     layout = geometry();
@@ -485,7 +493,8 @@
       smoothing: CAL.smoothing, refit: CAL.click_refit, screen, rect: item.rect, predicted: gaze, input: input.gaze, inputs: input.inputs,
       face: input.face, used: !!sample, accepted: result.accepted, baseError: result.before, refitError: result.after,
       heldOutError: result.held, plainError: result.plain,
-      clicks: (model.clicks || []).length, base: model.samples});
+      clicks: (model.clicks || []).length, base: model.samples, selectMethod, selectSwitches});
+    selectSwitches = 0;
     if (sample && CAL.click_refit) status(result.accepted ? `클릭 완료 · 보정에 반영(클릭 ${model.clicks.length}개)` : '클릭 완료 · 이번 클릭은 보정에 넣지 않음');
   }
   function frame(message) {
@@ -601,12 +610,17 @@
     dot.style.top = `${y}px`;
   }
   function showFilterName() {
-    shadow.querySelector('#filter').textContent = `필터: ${filterChoices[filterIndex].name} · F로 변경`;
+    shadow.querySelector('#filter').textContent = `필터: ${filterChoices[filterIndex].name} · F로 변경 · 선택: ${selectors[selectMethod].name} · B로 변경`;
   }
   function nextFilter() {
     filterIndex = (filterIndex + 1) % filterChoices.length;
     filter = filterChoices[filterIndex].create();
     resetFilter(); // 이전 필터의 점이 섞이지 않게 떨림 기록도 새로 시작
+    showFilterName();
+  }
+  function nextSelector() {
+    useSelector(selectMethod === 'bayes' ? 'nearest' : 'bayes');
+    invalidate();
     showFilterName();
   }
   function showJitter(now) {
@@ -637,7 +651,8 @@
     }
   }
   function chooseNearest(now) {
-    const item = nearest.update(candidates(...smooth), now);
+    const item = nearest.update(candidates(...smooth), now, smooth);
+    if (item && item.id !== lastSelectedId) { selectSwitches++; lastSelectedId = item.id; }
     // 머무름 0.3초가 지나기 전에는 선택이 없으므로 테두리를 그리지 않는다
     if (!item) { status(`${mode ? '버튼' : '대상'}을 ${seconds(SETTINGS.select.dwell_ms)}초 이상 바라보세요.`); return; }
     selected = item;
@@ -856,13 +871,13 @@
   // 단축키는 정보 표시를 켰을 때만: 꺼 두면 사이트의 ESC(창 닫기)·F 키를 가로채지 않는다
   document.addEventListener('keydown', event => { if (host && showInfo && event.key === 'Escape') { event.preventDefault(); stop('ESC로 중지됨'); } }, true);
   document.addEventListener('keydown', event => {
-    // event.code는 한글 입력 상태에서도 'KeyF'. Ctrl+F(찾기) 같은 단축키는 건드리지 않는다
-    if (!running || !showInfo || event.code !== 'KeyF' || event.ctrlKey || event.metaKey || event.altKey) return;
+    // F: 필터, B: 대상 고르기 방식. event.code는 한글 입력 상태에서도 'KeyF'. Ctrl+F(찾기) 같은 단축키는 건드리지 않는다
+    if (!running || !showInfo || !['KeyF', 'KeyB'].includes(event.code) || event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target;
     // 입력칸에 타이핑 중이면 F는 글자로 남겨 둔다
     if (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
     event.preventDefault();
-    nextFilter();
+    if (event.code === 'KeyB') nextSelector(); else nextFilter();
   }, true);
   // 팝업에서 스위치를 바꾸면 storage가 바뀌고, 열려 있는 탭에도 바로 적용된다
   chrome.storage.local.get(['showInfo', 'autoKeyboard']).then(data => { showInfo = !!data.showInfo; autoKeyboard = data.autoKeyboard !== false; applyInfo(); });
