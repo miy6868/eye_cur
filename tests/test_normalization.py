@@ -48,7 +48,7 @@ class NormalizationTests(unittest.TestCase):
         self.assertAlmostEqual(face_warp(points, camera, np.zeros(5))[1]["headYaw"], -5.7, delta=.1)
 
     def test_eye_center_is_reported_for_the_pose_model(self):
-        # 자세 보정 모델은 시선을 두 눈 가운데(눈꼬리 4개 평균)에서 쏜다
+        # 두 눈 가운데(눈꼬리 4개 평균)를 eyeCenter로 보낸다
         pose = [.08, -.15, .03]
         points, camera, _ = self.fixture(pose)
         _, head = face_warp(points, camera, np.zeros(5))

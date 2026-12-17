@@ -23,18 +23,6 @@ function details(section, current) {
       r.rows.map(row => ({kind: row.kind, cells: [row.kind, px(row.leaveOne), px(row.between), String(row.count)]})),
       row => row.kind === current.gaze_input) + '<small>작을수록 정확합니다. 바퀴 사이는 보정 두 바퀴 사이에 자세가 조금 달라져도 버티는지를 봅니다.</small>';
   }
-  if (section.id === 'pose') {
-    const {poses, clicks} = r;
-    const now = key => (key === 'pose') === (current.model === 'pose');
-    return table(['', '자세 바꾼 장면', '자세 그대로(점 빼고)', '실제 클릭 위치'], [
-      {key: 'plain', cells: [`예전 방식(${current.gaze_input}, 9점)`, px(poses.moved.plain), px(poses.rest.plain), px(clicks.plain)]},
-      {key: 'pose9', cells: ['자세 보정 모델(9점만)', px(poses.moved.pose9), '-', '-']},
-      {key: 'pose', cells: ['자세 보정 모델(+자세 바꾸기)', px(poses.moved.pose), px(poses.rest.pose), px(clicks.pose)]},
-    ], row => row.key !== 'pose9' && now(row.key)) +
-      `<small>오차 중앙값, 작을수록 정확합니다. 자세 바꾸기가 있는 보정 ${poses.logs}개, 작은 요소 클릭 ${clicks.clicks}개로 쟀습니다.
-      자세 바꾼 장면 = 보정 끝의 자세 바꾸기 표본을 0.5초 조각으로 나눠, 맞출 때 쓰지 않은 조각을 맞혀 본 오차입니다.
-      실제 클릭 위치 = 쓰는 동안 클릭한 작은 요소 가운데와의 거리(클릭은 재기만 하고 보정에는 쓰지 않습니다).</small>`;
-  }
   if (section.id === 'select') {
     return table(['방식', '맞게 고름', '고름', '맞음', '바뀜(점마다)', '첫 선택'],
       r.rows.map(row => ({method: row.method, cells: [METHOD_NAMES[row.method], pct(row.right), pct(row.picked), pct(row.hit), row.switches.toFixed(2), ms(row.first)]})),
@@ -48,7 +36,6 @@ function details(section, current) {
 function toChoices(choice, choices = {}) {
   const next = {calibration: {...choices.calibration}, select: {...choices.select}, filter: choices.filter};
   if ('gaze_input' in choice) next.calibration.gaze_input = choice.gaze_input;
-  if ('model' in choice) next.calibration.model = choice.model;
   if ('select_method' in choice) next.select.method = choice.select_method;
   if ('filter' in choice) next.filter = choice.filter;
   return next;
@@ -70,14 +57,13 @@ async function load() {
   configure(data.settings); // 비교도 config.toml 값(머무름 시간 등)으로 한다
   const current = {
     gaze_input: choices?.calibration?.gaze_input ?? data.settings.calibration.gaze_input,
-    model: choices?.calibration?.model ?? data.settings.calibration.model ?? 'pose',
     select_method: choices?.select?.method ?? data.settings.select.method,
     filter: choices?.filter ?? FILTERS[DEFAULT_FILTER].name,
   };
-  const sections = report(data.calibrations, data.clicks, current);
+  const sections = report(data.calibrations, current);
   const camera = data.settings.calibration.camera === 'estimated'
     ? ' 카메라는 아직 재지 않아 추정값을 씁니다(재면 시선 입력이 더 정확해질 수 있어요: 터미널에서 ./start.sh camera).' : ' 카메라는 잰 값을 씁니다.';
-  $('#summary').textContent = `보정 기록 ${data.calibrations.length}개, 클릭 기록 ${data.clicks.length}개로 비교했습니다.` +
+  $("#summary").textContent = `보정 기록 ${data.calibrations.length}개로 비교했습니다.` +
     (data.saving ? '' : ' config.toml save_calibration_log가 false라 새 기록은 쌓이지 않습니다.') + camera;
   $('#sections').innerHTML = sections.map(section => `
     <section>
@@ -99,7 +85,7 @@ async function changed(text) {
 $('#apply').onclick = async () => {
   const before = (await chrome.storage.local.get('choices')).choices;
   await chrome.storage.local.set({choices: pending});
-  const inputChanged = pending.calibration?.gaze_input !== (before?.calibration?.gaze_input) || pending.calibration?.model !== (before?.calibration?.model);
+  const inputChanged = pending.calibration?.gaze_input !== (before?.calibration?.gaze_input);
   await changed('적용했습니다. 웹페이지 탭으로 돌아가면 새 설정으로 계속합니다.' + (inputChanged ? ' 보정 방식이 바뀌어 보정을 한 번 다시 합니다.' : ''));
 };
 $('#reset').onclick = async () => {

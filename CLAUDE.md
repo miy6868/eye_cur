@@ -54,17 +54,17 @@
 | `extension/words/ko.json`, `en.json` | 추천 단어(빈도순). `scripts/build_words.py`로 생성, CC-BY-SA 4.0 |
 | `my_words.txt` | 사용자가 직접 넣는 추천 단어(한 줄에 하나, `#` 뒤 무시). 서버가 `settings.words`로 보내고 content.js가 빈도 목록 끝에 붙인다(우선순위 없이 같은 단어 취급, 사용자 요청). 한글이 있으면 한글 키보드용. ANSI로 저장돼 못 읽으면 연결은 유지하고 빈 목록 |
 | `extension/popup.html`, `popup.js` | 토큰 입력, 시작/다시 보정/중지, 상태, 스위치 두 개(정보 표시, 키보드 자동 표시), 효과 비교 보기 |
-| `extension/measure.js` | 쌓인 기록으로 개선 방법 비교(GazeMeasure): 시선 입력 방식, 자세 보정(`comparePose` 자세 바꾸기 단계 / `compareClicks` 실제 클릭 위치, 재기만 하고 보정엔 안 씀), 대상 고르기, 떨림 필터. `report()`가 섹션마다 결론과 추천(지금보다 뚜렷이 나을 때만, 기록이 모자라면 무엇이 더 필요한지)을 낸다. 계산은 core.js 함수 그대로 |
+| `extension/measure.js` | 쌓인 기록으로 개선 방법 비교(GazeMeasure): 시선 입력 방식, 대상 고르기, 떨림 필터. `report()`가 섹션마다 결론과 추천(지금보다 뚜렷이 나을 때만, 기록이 모자라면 무엇이 더 필요한지)을 낸다. 계산은 core.js 함수 그대로 |
 | `extension/report.html`, `report.js` | 효과 비교 화면(팝업에서 연다). 서버 `/logs`를 읽어 measure.js로 비교, 추천대로 쓰기 = `chrome.storage.local` `choices`에 저장(config.toml은 그대로), 되돌리기 |
 | `demo/` | 시연 페이지(`/demo`). `index.html` 첫 화면(테스트 \| 게임), `test.html` 기능 점검(예전 demo.html), `games.html` 목록, `ghost`·`ship`·`mole`·`math.html` 게임. `gaze.js`가 content.js가 보내는 시선 좌표(없으면 마우스)를 받고, `kit.js`는 게임 공용(캔버스·입자·효과음·최고 점수), `style.css`는 공용 모양. 게임 장면은 이미지 파일 없이 캔버스로 그리고(인터넷 없이 동작), `img/*.jpg`는 게임 목록용 실제 게임 화면 캡처. 게임은 모두 클릭 없이 좌표만 쓴다(두더지·덧셈 곱셈은 응시, 시작 버튼만 클릭) |
 | `vendor/unigaze.py` | UniGaze-B를 torch만으로 다시 쓴 것. 설치 때 ONNX 변환에만 쓴다 |
-| `scripts/` | `download_models.py`(가중치 → ONNX), `build_words.py`(추천 단어), `check_cpu.py`(카메라 없이 모델 점검, setup.ps1 마지막에 실행), `check_camera.py`(카메라·얼굴·시선 확인), `measure.cjs`(효과 비교 화면과 같은 비교를 터미널에서, 개발용), `simulate_pose.cjs`(가짜 사용자로 자세가 바뀔 때 보정 방식별 오차 비교, 개발용), `calibrate_camera.py`(`start.sh camera`: 같은 와이파이에 잠시 연 체스판 페이지를 QR로 휴대폰에 띄워 카메라 내부 파라미터 재기, 칸 크기 입력 없음, config 파일에 바로 저장) |
+| `scripts/` | `download_models.py`(가중치 → ONNX), `build_words.py`(추천 단어), `check_cpu.py`(카메라 없이 모델 점검, setup.ps1 마지막에 실행), `check_camera.py`(카메라·얼굴·시선 확인), `measure.cjs`(효과 비교 화면과 같은 비교를 터미널에서, 개발용), `calibrate_camera.py`(`start.sh camera`: 같은 와이파이에 잠시 연 체스판 페이지를 QR로 휴대폰에 띄워 카메라 내부 파라미터 재기, 칸 크기 입력 없음, config 파일에 바로 저장) |
 | `setup.*`, `start.*` | uv로 Python 3.11 venv·CPU torch·requirements·모델 변환 / 서버 실행 |
 
 ## 테스트 파일
 | 파일 | 대상 |
 |---|---|
-| `tests/core.test.cjs` | core.js 전부(클릭 판정·메뉴용 long, 회귀, 필터, 선택기, 보정 순서·중앙값, 자세 보정 모델(표본, 섞인 자세 정확도, 범위 고정), 안내 그림(검은 선만, 모든 동작, 프레임 사이 튐 없음), 클릭 보정이 없는지, 눈 크기, 추천, 조합 글자 바꾸기, 스크롤 속도), measure.js(합성 보정·클릭 기록으로 비교와 추천) |
+| `tests/core.test.cjs` | core.js 전부(클릭 판정·메뉴용 long, 회귀, 필터, 선택기, 보정 순서·중앙값, 보정은 9점만(고개 움직이는 단계·자세 보정 모델·클릭 보정이 없는지), 안내 그림(검은 선만, 눈이 점을 따라감, 프레임 사이 튐 없음), 눈 크기, 추천, 조합 글자 바꾸기, 스크롤 속도), measure.js(합성 보정 기록으로 비교와 추천) |
 | `tests/worker.test.cjs` | worker.js를 가짜 `chrome`·WebSocket·타이머로 `vm`에서 실행(`harness()`). 탭 전환, 재연결, 보정 저장/폐기, 초점 처리, iframe 중계, 탭 고르기(`listTabs`/`switchTab`), 효과 비교에서 고른 값(`choices`) 얹기 |
 | `tests/test_backend.py` | `/health`, `/demo` 페이지들, 소켓 인증·정리·처음 `settings`(잰 카메라 이름 포함), 보정·클릭 기록 저장, `/logs`는 확장만 읽음 |
 | `tests/test_gaze_geometry.py`, `test_intrinsics.py` | 시선 되돌리기(머리 자세가 달라도 같은 평면 점), 카메라 파라미터(체스판 찾기, 알려진 카메라 되찾기, 크기 맞추기, 표 다시 쓰기) |
@@ -96,8 +96,7 @@ config.toml 밖에 있는 값:
 | 메뉴 버튼 글자 크기 | `extension/content.js` 스타일 `#overlay button{font}` |
 | 탭 카드 수, 추천 수 | `extension/content.js` `TABS_PER_PAGE`, `core.js` `suggest`의 `count` |
 | 보정 점·순서 | `extension/core.js` `CALIBRATION_POINTS`/`CALIBRATION_ORDER` |
-| 보정 안내 그림(검은 선 애니메이션) | `extension/guide.js` (`GazeGuide`: 동그란 머리 캐릭터, 잉크 선, 움직임), 시간은 config `intro_ms`/`preview_ms`, 위치는 content.js 스타일 `#art` |
-| 자세 바꾸기 단계·자세 보정 모델 | `extension/core.js` `POSE_STEPS`, `POSE_FEATURES`, `POSE_PENALTY`, `POSE_HUBER`, `POSE_CHUNK`/`POSE_BLOCK` |
+| 보정 안내 그림(검은 선 애니메이션) | `extension/guide.js` (`GazeGuide`: 동그란 머리 캐릭터, 잉크 선, 움직임), 시간은 config `intro_ms`, 위치는 content.js 스타일 `#art` |
 | 후보 탐색 반경 | `extension/content.js` `candidates()` |
 | 떨림 필터 목록·기본 | `extension/core.js` `FILTERS`, `DEFAULT_FILTER`(F 키로 순환) |
 | 눈 크기 경고 여유 | `extension/core.js` `EYE_MARGIN` |
@@ -107,7 +106,7 @@ config.toml 밖에 있는 값:
 - content.js는 탭마다 `executeScript`로 주입되고 `__gazeInstalled`로 한 번만 설치된다. 확장을 새로고침해도 이미 열린 탭에는 옛 스크립트가 남으므로 페이지도 새로고침해야 한다.
 - Linux(Hyprland)에서는 팝업을 여는 것만으로 창 초점이 `WINDOW_ID_NONE`이 된다. 그래서 보정 중에는 초점을 따지지 않고(worker `calibrating()`, content `unfocused`), 팝업의 다시 보정은 `tabId`를 직접 받는다.
 - UniGaze 출력은 [pitch, yaw]지만 tracker가 [yaw, pitch]로 바꿔 보낸다. 보정·기록은 모두 [좌우, 위아래] 기준.
-- 예전 방식(`model = "plain"`)의 회귀 입력은 시선 각도 2개뿐이다(머리 값을 넣으면 9점에서 과적합했다). 자세 보정 모델은 머리 값을 쓰지만 자세 바꾸기 단계로 자세가 달라진 표본을 모으고, 보정 때 본 범위 밖으로는 고치지 않는다(docs/agent/calibration.md).
+- 보정 회귀 입력은 시선 값 2개뿐이다(머리 값을 넣으면 9점에서 과적합했다). 고개를 움직이는 보정 단계와 자세 보정 모델은 사용자 요청으로 뺐다(2026-12-17, docs/agent/calibration.md). 그래서 보정할 때와 비슷한 자세로 쓸 때 가장 정확하다.
 - 클릭 위치로 보정을 고치는 것은 사용자가 금지했다(2026-12-16). 클릭 기록은 효과 비교에서 재기만 한다.
 - 서버는 동시에 세션 1개만 받는다. 이전 연결 정리 중이면 `recoverable` 오류를 보내고 워커가 다시 시도한다.
 - 스크롤 모드에서는 `scroll` 이벤트가 `invalidate()`를 부르지 않는다(부르면 필터·입 클릭이 매번 끊긴다).

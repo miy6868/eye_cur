@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, predictFrame, POSE_STEPS, poseSamples, fitPose, fitPoseRecords, posePredict, halfFolds, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, predictFrame, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -490,11 +490,11 @@ function syntheticLog(seed = 1) {
   });
   return {screen: [1600, 900], gazeInput: 'plane', points, records};
 }
-const DEFAULT_CURRENT = {gaze_input: 'normalized', model: 'pose', select_method: 'nearest', filter: FILTERS[DEFAULT_FILTER].name};
+const DEFAULT_CURRENT = {gaze_input: 'normalized', select_method: 'nearest', filter: FILTERS[DEFAULT_FILTER].name};
 
 test('measure recommends the gaze input that holds up between rounds', () => {
   const logs = [1, 2, 3].map(syntheticLog);
-  const sections = measure.report(logs, [], DEFAULT_CURRENT);
+  const sections = measure.report(logs, DEFAULT_CURRENT);
   const inputs = sections.find(s => s.id === 'inputs');
   assert.equal(inputs.enough, true);
   assert.equal(inputs.result.metric, 'between');
@@ -505,7 +505,7 @@ test('measure recommends the gaze input that holds up between rounds', () => {
 });
 
 test('measure waits for enough records before recommending', () => {
-  const sections = measure.report([syntheticLog(4)], [], DEFAULT_CURRENT);
+  const sections = measure.report([syntheticLog(4)], DEFAULT_CURRENT);
   for (const section of sections) {
     assert.equal(section.enough, false);
     assert.equal(section.choice, null);
@@ -515,8 +515,8 @@ test('measure waits for enough records before recommending', () => {
 
 test('measure keeps the current setting when it is already best', () => {
   const logs = [1, 2, 3].map(syntheticLog);
-  const first = measure.report(logs, [], DEFAULT_CURRENT).find(s => s.id === 'inputs');
-  const sections = measure.report(logs, [], {...DEFAULT_CURRENT, gaze_input: first.choice.gaze_input});
+  const first = measure.report(logs, DEFAULT_CURRENT).find(s => s.id === 'inputs');
+  const sections = measure.report(logs, {...DEFAULT_CURRENT, gaze_input: first.choice.gaze_input});
   assert.equal(sections.find(s => s.id === 'inputs').choice, null);
 });
 
@@ -535,92 +535,24 @@ test('measure skips broken lines', () => {
   assert.deepEqual(measure.parseLines('{"a":1}\nnot json\n\n{"b":2}'), [{a: 1}, {b: 2}]);
 });
 
-// ── 자세 보정 모델 (가상 사용자: scripts/simulate_pose.cjs) ──
-const sim = require('../scripts/simulate_pose.cjs');
-const pixelsOff = (p, target) => p ? Math.hypot((p[0] - target[0]) * 1920, (p[1] - target[1]) * 1080) : 2000;
-const middle = values => [...values].sort((a, b) => a - b)[values.length >> 1];
-
-test('click calibration is gone: no click refit, no click offset', () => {
+// ── 보정: 9점만(고개를 움직이는 단계 없음, 클릭 위치로 보정하지 않음) ──
+test('calibration is 9 points only: no head-moving round, no pose model, no click calibration', () => {
   const core = require('../extension/core.js');
-  for (const name of ['clickSample', 'refitWithClicks', 'correctDrift']) assert.equal(core[name], undefined);
-  for (const key of ['click_refit', 'click_samples', 'click_max_px', 'click_guard']) assert.equal(key in SETTINGS.calibration, false);
-  assert.equal(SETTINGS.calibration.model, 'pose');
+  for (const name of ['POSE_STEPS', 'fitPose', 'fitPoseRecords', 'poseSamples', 'clickSample', 'refitWithClicks', 'correctDrift']) assert.equal(core[name], undefined, name);
+  for (const key of ['model', 'pose_round', 'pose_ms', 'preview_ms', 'click_refit', 'click_samples', 'click_max_px', 'click_guard']) assert.equal(key in SETTINGS.calibration, false, key);
+  assert.ok(SETTINGS.calibration.intro_ms > 0);
+  // 예측은 고른 시선 입력(frame.gaze)과 9점 회귀만 쓴다. 옛 자세 보정 모델(계수 없음)이 남아 있어도 쓰지 않는다
+  const model = fitPoints(CALIBRATION_POINTS.map(([x, y]) => ({target: [x, y], medians: [[x * 2 - 1, y * 2 - 1]]})));
+  const p = predictFrame(model, {gaze: [0, 0]});
+  assert.ok(Math.abs(p[0] - .5) < .01 && Math.abs(p[1] - .5) < .01, String(p));
+  assert.equal(predictFrame({kind: 'pose', params: []}, {gaze: [0, 0]}), null);
+  assert.equal(predictFrame(model, {}), null);
 });
 
-test('poseSamples makes one sample per 9-point step and chunks of the pose round', () => {
-  const log = sim.calibrationLog(sim.makeUser());
-  const samples = poseSamples(log);
-  const nine = samples.filter(s => s.group[0] === 'p'), moved = samples.filter(s => s.group[0] === 'm');
-  assert.equal(nine.length, CALIBRATION_ORDER.length);
-  assert.equal(new Set(moved.map(s => s.group)).size, POSE_STEPS.length);
-  // 자세 바꾸기 표본의 목표는 그 차례의 점, 조각은 번갈아 두 묶음
-  for (const s of moved) assert.deepEqual(s.target, POSE_STEPS[Number(s.group.slice(1))].point);
-  assert.deepEqual(halfFolds(samples).map(f => f.length > 0), [true, true]);
-  // 정규화 회전이 없는 옛 기록은 표본이 되지 않는다
-  assert.equal(poseSamples(log.map(({rotation, ...r}) => r)).length, 0);
-});
-
-test('pose model keeps accuracy when head pose, distance and eye openness change', () => {
-  const user = sim.makeUser();
-  const log = sim.calibrationLog(user);
-  const nineOnly = fitPoseRecords(log.filter(r => !Number.isInteger(r.pose)));
-  const full = fitPoseRecords(log);
-  assert.ok(Number.isFinite(full.crossError) && full.crossError < .1);
-  const scene = sim.SCENES['모두 섞음'];
-  const errors = {nine: [], full: []};
-  for (let i = 0; i < 80; i++) {
-    const target = [.1 + .8 * ((i * 37) % 80) / 80, .1 + .8 * ((i * 53) % 80) / 80];
-    const pose = {...user.rest, yaw: 0, pitch: 0, roll: 0, ...scene(user)};
-    const frame = sim.frameFor(user, pose, target, .5);
-    errors.nine.push(pixelsOff(predictFrame(nineOnly, frame), target));
-    errors.full.push(pixelsOff(predictFrame(full, frame), target));
-  }
-  assert.ok(middle(errors.full) < middle(errors.nine) * .7, `${middle(errors.full)} vs ${middle(errors.nine)}`);
-});
-
-test('pose model does not stretch corrections past what calibration saw', () => {
-  const user = sim.makeUser();
-  const model = fitPoseRecords(sim.calibrationLog(user));
-  const frame = sim.frameFor(user, {...user.rest, yaw: 0, pitch: 0, roll: 0}, [.5, .5], 0);
-  const [low, high] = model.featureRange[0];
-  // 눈 뜬 정도가 본 범위 밖이면 범위 끝 값과 같은 예측
-  assert.deepEqual(predictFrame(model, {...frame, openness: high + 1}), predictFrame(model, {...frame, openness: high}));
-  assert.deepEqual(predictFrame(model, {...frame, openness: low - 1}), predictFrame(model, {...frame, openness: low}));
-  // 머리 값이 없는 프레임은 예측하지 않는다
-  assert.equal(predictFrame(model, {...frame, normRotation: undefined}), null);
-});
-
-test('measure compares the plain and pose models on the pose round and on clicks', () => {
-  const logs = [1, 2].map(calibratedAt => {
-    const user = sim.makeUser();
-    const records = sim.calibrationLog(user);
-    const clicks = Array.from({length: 20}, (_, i) => {
-      const target = [.15 + .7 * ((i * 37) % 20) / 20, .15 + .7 * ((i * 53) % 20) / 20];
-      const pose = {...user.rest, yaw: (i % 5 - 2) * 8, pitch: (i % 3 - 1) * 8, roll: 0, openness: .5 + (i % 4) * .15};
-      const f = sim.frameFor(user, pose, target, .5);
-      return {calibratedAt, gazeInput: 'plane', screen: [1920, 1080], rect: [target[0] * 1920 - 20, target[1] * 1080 - 15, 40, 30],
-        input: f.gazePlane, inputs: {normalized: f.gazeNormalized, plane: f.gazePlane}, face: f.faceCenter, eye: f.eyeCenter,
-        rotation: f.normRotation, openness: f.openness, head: [f.headRoll, f.headDistance, f.headPitch, f.headYaw]};
-    });
-    return {log: {screen: [1920, 1080], calibratedAt, points: [], records}, clicks};
-  });
-  const calibrations = logs.map(l => l.log), clicks = logs.flatMap(l => l.clicks);
-  const poses = measure.comparePose(calibrations, 'plane');
-  assert.equal(poses.logs, 2);
-  assert.ok(poses.moved.pose < poses.moved.plain, JSON.stringify(poses));
-  const used = measure.compareClicks(calibrations, clicks, 'plane');
-  assert.equal(used.clicks, 40);
-  assert.ok(used.pose < used.plain, JSON.stringify(used));
-  // 예전 방식을 쓰고 있으면 자세 보정 모델을 추천한다
-  const section = measure.report(calibrations, clicks, {...DEFAULT_CURRENT, gaze_input: 'plane', model: 'plain'}).find(s => s.id === 'pose');
-  assert.equal(section.enough, true);
-  assert.deepEqual(section.choice, {model: 'pose'});
-});
-
-test('guide figure: ink lines only, every move drawn, and nothing jumps between frames', () => {
+test('guide figure: ink lines only, eyes follow the dot, and nothing jumps between frames', () => {
   const G = require('../extension/guide.js');
-  // 보정 시작 전('look')과 자세 바꾸기 모든 차례에 그림이 있다
-  for (const move of ['look', ...POSE_STEPS.map(step => step.move)]) assert.ok(G.MOVES.includes(move), move);
+  // 그림은 보정 시작 전 한 가지뿐: 머리는 두고 눈으로만 점을 따라간다
+  assert.deepEqual(G.MOVES, ['look']);
   assert.equal(G.INK, '#141413');
   assert.doesNotMatch(G.svgOpen, /fill=|stroke=|<text|<image/);
   const nearest = (p, line) => Math.min(...line.map(q => Math.hypot(p[0] - q[0], p[1] - q[1])));
@@ -646,21 +578,18 @@ test('guide figure: ink lines only, every move drawn, and nothing jumps between 
     assert.deepEqual(G.guidePaths(move, 0, {reduced: true}), G.guidePaths(move, 5000, {reduced: true}));
   }
   // 펜으로 그려지듯 나타나고 지워진다
-  assert.ok(G.guidePaths('turn', 0, {shownMs: 0}).every(p => p.d === ''));
-  assert.ok(G.guidePaths('turn', 3000, {shownMs: 3000}).every(p => p.d !== ''));
-  assert.ok(G.guidePaths('turn', 3000, {shownMs: 3000, hiddenMs: G.GUIDE_ERASE_MS + 1}).every(p => p.d === ''));
-  // 고개를 돌리면 동그란 머리 위로 입이 옆으로 미끄러진다
-  const mouthX = t => { const f = G.guideFigure('turn', t); return {x: f.strokes.find(s => s.id === 'mouth').points[3][0], pose: f.pose}; };
-  const a = mouthX(0), b = mouthX(1.4);
-  assert.ok(a.pose.yaw < -20 && b.pose.yaw > 20);
-  assert.ok(b.x - a.x > 15, `${a.x} ${b.x}`);
-  // 눈은 뜨면 세로로 길고, 찡그리면 납작한 호가 된다
-  const eyeShape = (move, t) => { const p = G.guideFigure(move, t).strokes.find(s => s.id === 'eye1').points, ys = p.map(q => q[1]);
-    return Math.max(...ys) - Math.min(...ys); };
-  const squints = Array.from({length: 28}, (_, i) => eyeShape('squint', i / 10));
-  assert.ok(eyeShape('look', .5) > 8 && Math.min(...squints) < 4, `${eyeShape('look', .5)} ${Math.min(...squints)}`);
+  assert.ok(G.guidePaths('look', 0, {shownMs: 0}).every(p => p.d === ''));
+  assert.ok(G.guidePaths('look', 3000, {shownMs: 3000}).every(p => p.d !== ''));
+  assert.ok(G.guidePaths('look', 3000, {shownMs: 3000, hiddenMs: G.GUIDE_ERASE_MS + 1}).every(p => p.d === ''));
+  // 점이 왼쪽 끝일 때와 오른쪽 끝일 때 눈이 그쪽으로 옮겨 간다. 머리는 거의 그대로
+  const eyeX = t => { const f = G.guideFigure('look', t); return {x: f.strokes.find(s => s.id === 'eye1').points[3][0], dot: f.pose.dot[0], yaw: f.pose.yaw}; };
+  const left = eyeX(0), right = eyeX(1.7);
+  assert.ok(left.dot < 70 && right.dot > 170, `${left.dot} ${right.dot}`);
+  assert.ok(right.x - left.x > 4 && Math.abs(right.yaw) < 2, `${left.x} ${right.x}`);
+  // 눈은 뜨면 세로로 길고, 깜박이면 납작한 호가 된다(1.3초부터 0.22초)
+  const eyeShape = t => { const ys = G.guideFigure('look', t).strokes.find(s => s.id === 'eye1').points.map(q => q[1]); return Math.max(...ys) - Math.min(...ys); };
+  assert.ok(eyeShape(.5) > 8 && eyeShape(1.41) < 4, `${eyeShape(.5)} ${eyeShape(1.41)}`);
   // 사람처럼 끝에서 잠깐 머문다: 끝 근처(|v| > 0.95)에 있는 시간이 단순 사인보다 길다
   const hold = range => Array.from({length: 2800}, (_, i) => Math.abs(range(i / 1000)) > .95).filter(Boolean).length;
   assert.ok(hold(t => G.swing(t)) > 1.5 * hold(t => Math.sin(t * 2 * Math.PI / 2.8)));
-  assert.ok(SETTINGS.calibration.intro_ms > 0 && SETTINGS.calibration.preview_ms > 0);
 });

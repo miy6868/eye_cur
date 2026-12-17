@@ -3,14 +3,14 @@
 // 아이보리 바탕 위 잉크(#141413), 조용히 '살랑이는' 움직임. 색·채운 면 없이 선만 쓴다.
 //  - 선은 펜 자국처럼 굵기가 변하는 띠(양 끝이 가늘어짐)로 그린다. 그래서 SVG에서는 잉크색으로 채운 얇은 띠다.
 //  - 사실적인 얼굴을 흉내 내지 않는다. 동그란 머리에 콩 같은 눈 둘과 작은 입만 있는 기호 같은 캐릭터다.
-//    머리는 공이라 고개를 돌리거나 끄덕이면 눈·입·머리카락 한 가닥이 공 위로 미끄러져 돈다.
+//    보정 시작 전에 머리는 그대로 두고 눈으로만 점을 따라가는 모습을 보여 준다. 머리는 공이라 눈·입이 공 위에서 움직인다.
 //  - 움직임은 사람처럼: 천천히 가속해 가서 잠깐 머물고 돌아온다(swing). 눈동자가 머리보다 먼저 점을 찾고, 숨쉬기·눈 깜빡임이 있다.
 //  - 선은 처음에 펜으로 그려지듯 나타나고(draw), 사라질 때는 펜이 떠나듯 지워진다.
 // 모두 순수 함수라 node에서 시험한다(tests/core.test.cjs). 화면에 붙이고 매 프레임 그리는 일은 content.js가 한다.
 (() => {
   const INK = '#141413';
   const VIEW = [240, 210];
-  const MOVES = ['look', 'turn', 'near', 'nod', 'squint', 'shift', 'tilt'];
+  const MOVES = ['look']; // 보정 시작 전: 머리는 두고 눈으로만 점을 따라간다
   const HEAD = {x: 120, y: 92};
   const TAU = Math.PI * 2, RAD = Math.PI / 180;
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -30,29 +30,16 @@
     return .5 * Math.sin(x * 1.7 + seed) + .3 * Math.sin(x * 2.9 + seed * 2.3) + .2 * Math.sin(x * 5.3 + seed * .7);
   }
 
-  // 동작별 자세. t는 초. 값: yaw·pitch·roll(도), scale, bodyX(px), open(눈 뜬 정도 0~1), dot [x, y](바라보는 점)
+  // 자세. t는 초. 값: yaw·pitch·roll(도), scale, bodyX(px), open(눈 뜬 정도 0~1), dot [x, y](바라보는 점)
   function guidePose(move, t) {
     const pose = {yaw: 0, pitch: 0, roll: 0, scale: 1, bodyX: 0, open: 1, brow: 0, dot: [HEAD.x, 14], breath: Math.sin(t * TAU / 4.2)};
-    const s = swing(t), late = swing(t - .14); // late: 머리·몸은 눈보다 조금 늦게 따라온다
     if (move === 'look') {
-      // 머리는 그대로, 점이 천천히 화면을 가로지르고 눈동자만 따라간다
+      // 머리는 그대로, 점이 천천히 화면을 가로지르고 눈만 따라간다. 머리는 0.5초 늦게 아주 조금(1.2°) 따라 돈다
       pose.dot = [HEAD.x + 70 * swing(t, 3.4, .18), 16 + 5 * Math.sin(t * TAU / 3.4)];
       pose.yaw = 1.2 * swing(t - .5, 3.4, .18);
-    } else if (move === 'turn') {
-      pose.yaw = 30 * late; pose.roll = -2.5 * late; pose.pitch = 2 * Math.abs(late);
-    } else if (move === 'near') {
-      pose.scale = 1 + .1 * late; pose.pitch = -3 * late;
-    } else if (move === 'nod') {
-      pose.pitch = 17 * late; pose.scale = 1 + .015 * late;
-    } else if (move === 'squint') {
-      pose.open = .58 + .44 * s; pose.brow = 1 - pose.open;
-    } else if (move === 'shift') {
-      pose.bodyX = 36 * late; pose.yaw = -8 * late; pose.roll = 2.5 * swing(t - .3);
-    } else if (move === 'tilt') {
-      pose.roll = 15 * late; pose.yaw = 3 * late;
     }
-    // 눈 깜빡임: 3.6초마다 0.22초(눈을 가늘게 뜨는 동작 중엔 하지 않는다)
-    if (move !== 'squint') {
+    // 눈 깜빡임: 3.6초마다 0.22초
+    {
       const b = ((t - 1.3) % 3.6 + 3.6) % 3.6;
       if (b < .22) pose.open *= 1 - Math.sin(Math.PI * b / .22) * .95;
     }
