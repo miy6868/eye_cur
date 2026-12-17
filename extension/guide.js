@@ -1,8 +1,9 @@
-// 보정 안내 그림(GazeGuide): 잉크 선 하나로 그린 사람이 할 동작을 보여 준다.
+// 보정 안내 그림(GazeGuide): 잉크 선 몇 개로 그린 캐릭터가 할 동작을 보여 준다.
 // 디자인 근거(앤트로픽·Claude 디자인 언어): 손으로 그린 듯한 선, 사람 손의 불완전함을 살린 따뜻함,
 // 아이보리 바탕 위 잉크(#141413), 조용히 '살랑이는' 움직임. 색·채운 면 없이 선만 쓴다.
 //  - 선은 펜 자국처럼 굵기가 변하는 띠(양 끝이 가늘어짐)로 그린다. 그래서 SVG에서는 잉크색으로 채운 얇은 띠다.
-//  - 얼굴은 구 위의 점을 3차원으로 돌려 투영한다. 고개를 돌리면 눈·코·귀가 실제로 돌아가 보인다(평면에서 미끄러지는 게 아니라).
+//  - 사실적인 얼굴을 흉내 내지 않는다. 동그란 머리에 콩 같은 눈 둘과 작은 입만 있는 기호 같은 캐릭터다.
+//    머리는 공이라 고개를 돌리거나 끄덕이면 눈·입·머리카락 한 가닥이 공 위로 미끄러져 돈다.
 //  - 움직임은 사람처럼: 천천히 가속해 가서 잠깐 머물고 돌아온다(swing). 눈동자가 머리보다 먼저 점을 찾고, 숨쉬기·눈 깜빡임이 있다.
 //  - 선은 처음에 펜으로 그려지듯 나타나고(draw), 사라질 때는 펜이 떠나듯 지워진다.
 // 모두 순수 함수라 node에서 시험한다(tests/core.test.cjs). 화면에 붙이고 매 프레임 그리는 일은 content.js가 한다.
@@ -10,7 +11,7 @@
   const INK = '#141413';
   const VIEW = [240, 210];
   const MOVES = ['look', 'turn', 'near', 'nod', 'squint', 'shift', 'tilt'];
-  const HEAD = {x: 120, y: 84};
+  const HEAD = {x: 120, y: 92};
   const TAU = Math.PI * 2, RAD = Math.PI / 180;
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
   const lerp = (a, b, k) => a + (b - a) * k;
@@ -40,7 +41,7 @@
     } else if (move === 'turn') {
       pose.yaw = 30 * late; pose.roll = -2.5 * late; pose.pitch = 2 * Math.abs(late);
     } else if (move === 'near') {
-      pose.scale = 1 + .13 * late; pose.pitch = -3 * late;
+      pose.scale = 1 + .1 * late; pose.pitch = -3 * late;
     } else if (move === 'nod') {
       pose.pitch = 17 * late; pose.scale = 1 + .015 * late;
     } else if (move === 'squint') {
@@ -50,10 +51,10 @@
     } else if (move === 'tilt') {
       pose.roll = 15 * late; pose.yaw = 3 * late;
     }
-    // 눈 깜빡임: 3.6초마다 0.17초(눈을 가늘게 뜨는 동작 중엔 하지 않는다)
+    // 눈 깜빡임: 3.6초마다 0.22초(눈을 가늘게 뜨는 동작 중엔 하지 않는다)
     if (move !== 'squint') {
       const b = ((t - 1.3) % 3.6 + 3.6) % 3.6;
-      if (b < .17) pose.open *= 1 - Math.sin(Math.PI * b / .17) * .95;
+      if (b < .22) pose.open *= 1 - Math.sin(Math.PI * b / .22) * .95;
     }
     return pose;
   }
@@ -65,132 +66,71 @@
     const y2 = y * Math.cos(b) - z1 * Math.sin(b), z2 = y * Math.sin(b) + z1 * Math.cos(b);
     return [x1, y2, z2];
   }
-  // 머리 모양: 세로로 긴 타원체에 턱이 좁아지고 뒤통수가 조금 나온 형태. lon·lat(도) 방향의 표면 점 + 앞으로 out(px)
-  const RX = 37, RY = 50, RZ = 43;
-  function headPoint(lon, lat, out = 0, hair = 0) {
-    const p = lon * RAD, q = lat * RAD, dx = Math.sin(p) * Math.cos(q), dy = Math.sin(q), dz = Math.cos(p) * Math.cos(q);
-    const jaw = Math.max(0, dy) ** 2, back = Math.max(0, -dz);
-    let x = dx * RX * (1 - .3 * jaw), y = dy * RY, z = dz * RZ * (1 + .12 * back) * (1 - .1 * jaw);
-    if (hair) { const k = 1 + hair * smoothstep(.15, -.35, dy); x *= k; y = y < 0 ? y * k : y; z *= dz < 0 ? k : 1 + (k - 1) * .4; }
-    const n = [x / RX ** 2, y / RY ** 2, z / RZ ** 2], len = Math.hypot(...n);
-    return [x + n[0] / len * out, y + n[1] / len * out, z + n[2] / len * out, n];
+  // 머리는 공 하나. lon·lat(도) 방향의 표면 점(+ 바깥으로 out px)과 그 방향
+  const R = 44;
+  function ball(lon, lat, out = 0) {
+    const p = lon * RAD, q = lat * RAD, n = [Math.sin(p) * Math.cos(q), Math.sin(q), Math.cos(p) * Math.cos(q)];
+    return {at: n.map(v => v * (R + out)), n};
   }
-  // 화면 변환: 약한 원근 → 기울기(목 아래를 축으로) → 앞으로 다가오기(바닥 가운데를 축으로) → 몸 이동
+  // 화면 변환: 약한 원근 → 기울기(목 자리를 축으로) → 앞으로 다가오기(바닥 가운데를 축으로) → 몸 이동
   function place([x, y, z], pose, rollPivot = true) {
     const persp = 460 / (460 - z);
     let px = HEAD.x + x * persp, py = HEAD.y + y * persp + pose.breath * .7;
     if (rollPivot) {
-      const c = Math.cos(pose.roll * RAD), s = Math.sin(pose.roll * RAD), ox = HEAD.x, oy = HEAD.y + 62;
+      const c = Math.cos(pose.roll * RAD), s = Math.sin(pose.roll * RAD), ox = HEAD.x, oy = HEAD.y + R + 4;
       const dx = px - ox, dy = py - oy;
       px = ox + dx * c - dy * s; py = oy + dx * s + dy * c;
     }
     const bx = VIEW[0] / 2, by = VIEW[1];
     return [bx + (px - bx) * pose.scale + pose.bodyX, by + (py - by) * pose.scale];
   }
-  // 앞을 향한 정도로 선 굵기를 줄여, 뒤로 넘어가는 부분이 자연스럽게 사라지게 한다
-  const facing = (normal, pose, lo = -.05, hi = .3) => { const r = rotate(normal, pose); return smoothstep(lo, hi, r[2] / Math.hypot(...r)); };
-  // 머리 표면 위의 곡선: [lon, lat, out] 목록 → 화면 점 [x, y, 굵기 배율]
-  function surface(list, pose, hair = 0) {
+  // 앞을 향한 정도로 선 굵기를 줄여, 공 뒤로 넘어가는 부분이 자연스럽게 사라지게 한다
+  const facing = (normal, pose, lo = -.05, hi = .3) => { const r = rotate(normal, pose); return smoothstep(lo, hi, r[2]); };
+  // 공 표면 위의 곡선: [lon, lat, out, weight] 목록 → 화면 점 [x, y, 굵기 배율]
+  function surface(list, pose, fade = true) {
     return list.map(([lon, lat, out = 0, weight = 1]) => {
-      const [x, y, z, n] = headPoint(lon, lat, out, hair);
-      return [...place(rotate([x, y, z], pose), pose), facing(n, pose) * weight];
+      const {at, n} = ball(lon, lat, out);
+      return [...place(rotate(at, pose), pose), (fade ? facing(n, pose) : 1) * weight];
     });
   }
   const range = (n, f) => Array.from({length: n}, (_, i) => f(i / (n - 1)));
-  // 볼록 껍질(머리와 머리카락의 바깥 윤곽) + 모서리 깎기로 매끈하게
-  function hull(points) {
-    const p = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]), cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-    const lower = [], upper = [];
-    for (const q of p) { while (lower.length > 1 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop(); lower.push(q); }
-    for (const q of p.reverse()) { while (upper.length > 1 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop(); upper.push(q); }
-    return lower.slice(0, -1).concat(upper.slice(0, -1));
-  }
-  function chaikin(points, rounds = 3) {
-    let p = points;
-    for (let r = 0; r < rounds; r++) p = p.flatMap((a, i) => { const b = p[(i + 1) % p.length]; return [[.75 * a[0] + .25 * b[0], .75 * a[1] + .25 * b[1]], [.25 * a[0] + .75 * b[0], .25 * a[1] + .75 * b[1]]]; });
-    return p;
-  }
-  // 닫힌 선을 길이로 고르게 count개로 다시 뽑고, 화면 기준 각도 start(라디안, 위=0, 시계 방향)에서 시작하게 돈다
-  function evenLoop(points, count, center, start) {
-    const n = points.length, lengths = [0];
-    for (let i = 1; i <= n; i++) lengths.push(lengths[i - 1] + Math.hypot(points[i % n][0] - points[i - 1][0], points[i % n][1] - points[i - 1][1]));
-    const total = lengths[n], angle = q => (Math.atan2(q[0] - center[0], -(q[1] - center[1])) - start + TAU * 2) % TAU;
-    let first = 0; for (let i = 1; i < n; i++) if (angle(points[i]) < angle(points[first])) first = i;
-    const out = [];
-    for (let j = 0; j < count; j++) {
-      const target = (lengths[first] + j / count * total) % total;
-      let i = 1; while (i < n && lengths[i] < target) i++;
-      const a = points[i - 1], b = points[i % n], k = (target - lengths[i - 1]) / ((lengths[i] - lengths[i - 1]) || 1);
-      out.push([lerp(a[0], b[0], k), lerp(a[1], b[1], k), 1]);
-    }
-    return out;
-  }
-  // 머리와 머리카락 덩어리의 바깥 윤곽(돌리고 끄덕이면 실제로 모양이 바뀐다)
-  function silhouette(pose) {
-    const points = [];
-    for (let lat = -88; lat <= 88; lat += 8) for (let lon = 0; lon < 360; lon += 8) {
-      const [x, y, z] = headPoint(lon, lat, 0, .11);
-      points.push(place(rotate([x, y, z], pose), pose));
-    }
-    return chaikin(hull(points), 2);
-  }
 
-  // 그림 한 장: 선(stroke)마다 id, 기본 굵기, 화면 점들 [x, y, 굵기 배율]
+  // 그림 한 장: 사실적인 얼굴이 아니라 기호 같은 캐릭터. 동그란 머리, 콩 같은 눈 둘, 작은 입, 정수리 머리카락 한 가닥, 어깨 한 줄.
+  // 선(stroke)마다 id, 기본 굵기, 화면 점들 [x, y, 굵기 배율]
   function guideFigure(move, t) {
     const pose = guidePose(move, t), strokes = [];
     const add = (id, width, points, closed = false) => strokes.push({id, width, points, closed});
-    const center = place(rotate([0, -6, 0], pose), pose);
-    // 윤곽: 정수리(머리카락)에서 시작해 시계 방향으로 한 바퀴. 손그림처럼 끝이 시작을 살짝 지나친다
-    const outline = evenLoop(silhouette(pose), 72, center, -.5 + pose.roll * RAD);
-    add('head', 2.2, [...outline, ...outline.slice(0, 4).map(([x, y]) => [x, y, .6])]);
-    // 앞머리 선: 왼쪽 관자놀이 → 이마 → 가르마(오른쪽) → 오른쪽 관자놀이. 머리카락 덩어리 표면 위에 있다
-    // 앞머리 한 줄: 왼쪽 관자놀이에서 이마를 지나 가르마로 올라갔다가 오른쪽으로 흘러내린다
-    add('hair', 1.6, surface([[-80, -10, 0, .2], [-66, -22], [-42, -27], [-16, -31], [6, -40], [18, -46], [32, -34], [52, -23], [72, -15], [84, -9, 0, .2]], pose, .11));
-    // 귀: 바깥 테두리와 안쪽 작은 곡선. 정면에서는 얼굴 옆에, 돌리면 한쪽만 보인다
+    // 머리: 손으로 그린 조약돌 같은 동그라미. 왼쪽 위에서 시작해 한 바퀴 돌고 시작점을 살짝 지나친다
+    const loop = range(41, k => {
+      const a = -.7 + k * (TAU + .32), r = R * (1 + .03 * Math.sin(2 * a + 1.1) + .015 * Math.sin(3 * a + .4));
+      return [...place([r * Math.sin(a), -r * Math.cos(a) * .97, 0], pose), k > .97 ? .5 : 1];
+    });
+    add('head', 2.3, loop);
+    // 정수리 머리카락 한 가닥: 머리와 같이 돌아서 고개 방향이 보인다
+    add('tuft', 1.7, surface([[-4, -86, -1, .4], [-12, -90, 5], [-2, -94, 11], [10, -90, 12], [12, -84, 8, .6]], pose, false));
+    // 눈: 뜨면 세로 콩, 감으면 위로 볼록한 짧은 호(^). 두 모양 사이를 부드럽게 오간다.
+    // 눈은 바라보는 점 쪽으로 조금 옮겨 가고, 고개를 돌려도 점을 계속 본다
+    const open = clamp(pose.open, 0, 1.1), shut = smoothstep(.85, .15, open);
+    const head = place(rotate([0, 0, 0], pose), pose);
+    const dx = pose.dot[0] - head[0], dy = pose.dot[1] - head[1];
+    const gazeLon = clamp(dx / 70, -1, 1) * 9 - pose.yaw * .25, gazeLat = clamp(dy / 80, -1, 1) * 5 - pose.pitch * .25;
     for (const side of [-1, 1]) {
-      const ear = (list, w) => list.map(([lat, push, back]) => {
-        const [x, y, z, n] = headPoint(side * (90 + back), lat);
-        const [rx, ry, rz] = rotate([x + side * push, y, z - back * .3], pose);
-        return [...place([rx, ry, rz], pose), facing([side, 0, .35], pose, -.2, .12) * w];
-      });
-      add(`ear${side}`, 1.45, ear([[-6, 0, 2], [-9, 4, 6], [-5, 7, 10], [4, 7.5, 10], [12, 5, 8], [17, 1.5, 4]], 1));
+      const lon0 = side * 18 + gazeLon, lat0 = -4 + gazeLat;
+      add(`eye${side}`, lerp(5.2, 2.3, shut), surface(range(7, k => {
+        const u = k * 2 - 1;
+        const lonOpen = side * .5 * (1 - u * u), latOpen = u * 6.5 * Math.max(open, .15);
+        const lonShut = u * 6.5, latShut = 1.5 - 3.4 * (1 - u * u);
+        return [lon0 + lerp(lonOpen, lonShut, shut), lat0 + lerp(latOpen, latShut, shut), 1.5, 1];
+      }), pose));
     }
-    const open = clamp(pose.open, 0, 1.1), eyes = [];
+    // 입: 짧은 미소 한 획
+    add('mouth', 2, surface(range(7, k => { const u = k * 2 - 1; return [u * 8 + gazeLon * .3, 17 + 3 * (1 - u * u) + gazeLat * .3, 1, k === 0 || k === 6 ? .5 : 1]; }), pose));
+    // 어깨: 머리처럼 돌지 않고 몸 이동·다가오기·숨쉬기만 따른다. 좌우 한 획씩, 턱 아래에서 바깥으로 둥글게
+    const body = {...pose, yaw: 0, pitch: 0, roll: pose.roll * .2, breath: pose.breath * 1.6};
     for (const side of [-1, 1]) {
-      // 눈 하나: 가운데 lon0. u는 안쪽(-1) → 바깥(+1), 값은 도 단위
-      const lon0 = side * 20, lat0 = -1;
-      const at = (u, h, out = 1.6, w = 1) => [lon0 + side * u * 12, lat0 + h, out, w];
-      const upperH = u => -6.6 * open * Math.max(0, 1 - u * u) ** .7 * (1 - .18 * u) - .9 * u;
-      const lowerH = u => 4.4 * open * Math.max(0, 1 - u * u) ** .9 - .9 * u + .5;
-      add(`brow${side}`, 2.1, surface(range(11, k => { const u = lerp(-1.05, 1.15, k); return at(u, -12.5 + 3.5 * pose.brow - 3.2 * (1 - (u - .15) ** 2) + .6 * u, 2.5, k < .15 ? .7 : 1); }), pose));
-      // 윗눈꺼풀: 바깥 끝에서 속눈썹처럼 살짝 위로 튄다
-      add(`upper${side}`, 2.25, surface([...range(13, k => { const u = lerp(-1.02, 1.02, k); return at(u, upperH(u)); }), at(1.2, -2.2 - 1.2 * open, 1.6, .5)], pose));
-      eyes.push({side, lon0, lat0, at, upperH, lowerH, seen: facing(headPoint(lon0, lat0)[3], pose)});
-    }
-    // 눈동자: 바라보는 점 쪽으로 움직이고, 눈을 감으면 사라진다
-    for (const eye of eyes) {
-      const c = place(rotate(headPoint(eye.lon0, eye.lat0, 1.6).slice(0, 3), pose), pose);
-      const dx = pose.dot[0] - c[0], dy = pose.dot[1] - c[1], d = Math.hypot(dx, dy) || 1;
-      const gu = clamp(dx / d * Math.min(1, d / 40) * .42 * eye.side, -.45, .45), gh = clamp(dy / d * Math.min(1, d / 40) * 2.2, -2.4, 1.6);
-      const inside = (u, h) => smoothstep(-.6, .5, h - eye.upperH(u)) * smoothstep(-.6, .5, eye.lowerH(u) - h);
-      const pr = 3.4 * smoothstep(.2, .55, open) * eye.seen * pose.scale * inside(gu, gh);
-      if (pr > .2) {
-        const [px, py] = place(rotate(headPoint(...eye.at(gu, gh).slice(0, 2), 1.8).slice(0, 3), pose), pose);
-        strokes.push({id: `pupil${eye.side}`, disc: pr, points: [[px, py, 1]]});
-      }
-    }
-    // 코: 콧대에서 코끝을 돌아 콧방울까지 한 획
-    add('nose', 1.5, surface([[-4, 3, .5, .3], [-5, 12, 3], [-4, 19.5, 7], [0, 23.5, 8], [5, 23, 5], [8.5, 21, 2.5, .5]], pose));
-    // 입: 한 획. 가운데가 살짝 내려간 미소
-    add('mouth', 1.6, surface(range(11, k => { const u = lerp(-1, 1, k); return [u * 13, 35.5 + 1.4 * (1 - u * u), 3.2 - 2.4 * u * u, k < .12 || k > .88 ? .55 : 1]; }), pose));
-    // 목과 어깨: 머리처럼 돌지 않고 몸 이동·다가오기·숨쉬기만 따른다
-    const body = {...pose, yaw: 0, pitch: 0, roll: pose.roll * .25, breath: pose.breath * 1.6};
-    const neck = {...body, roll: pose.roll * .7};
-    for (const side of [-1, 1]) {
-      add(`neck${side}`, 1.6, range(6, k => [...place([side * (15.5 - 2 * k + 1.5 * k * k), 38 + 30 * k, 0], neck), 1]));
-      add(`shoulder${side}`, 2, range(14, k => {
-        const x = side * lerp(24, 104, k), y = 74 + 26 * (1 - Math.cos(k * Math.PI / 2)) + 14 * k * k;
-        return [...place([x, y, 0], body, false), k < .08 ? .5 : 1];
+      add(`body${side}`, 2.1, range(12, k => {
+        const x = side * lerp(16, 74, k), y = 56 + 22 * (1 - Math.cos(k * Math.PI / 2)) + 20 * k * k * k;
+        return [...place([x, y, 0], body, false), k < .1 ? .45 : 1];
       }));
     }
     // 바라보는 점: 작은 고리
@@ -212,11 +152,6 @@
   // 펜 자국 하나: 가운데 선을 따라 굵기가 변하는 띠. from~to는 그릴 구간(0~1, 펜으로 그려지거나 지워질 때)
   function inkPath(stroke, t, from = 0, to = 1, seed = 0) {
     if (to - from < .005) return '';
-    // 눈동자처럼 잉크를 콕 찍은 점: 그려지는 동안 커진다
-    if (stroke.disc) {
-      const [x, y] = stroke.points[0], r = stroke.disc / 2 * Math.sqrt(to - from), f = v => v.toFixed(2);
-      return `M${f(x - r)} ${f(y)}a${f(r)} ${f(r)} 0 1 0 ${f(2 * r)} 0a${f(r)} ${f(r)} 0 1 0 ${f(-2 * r)} 0Z`;
-    }
     const line = resample(stroke.points, stroke.closed, stroke.closed ? 24 : 32);
     // 길이 기준으로 구간을 자른다
     const lengths = [0];
@@ -254,8 +189,8 @@
   }
 
   // 그리기 순서: 큰 윤곽 → 얼굴 → 몸 → 점. 선마다 조금씩 늦게 시작해 펜이 이어서 그리는 것처럼 보인다
-  const ORDER = ['head', 'hair', 'ear-1', 'ear1', 'brow-1', 'brow1', 'upper-1', 'upper1', 'pupil-1', 'pupil1', 'nose', 'mouth', 'neck-1', 'neck1', 'shoulder-1', 'shoulder1', 'dot'];
-  const DRAW_MS = 1300, STAGGER_MS = 45, ERASE_MS = 420;
+  const ORDER = ['head', 'tuft', 'eye-1', 'eye1', 'mouth', 'body-1', 'body1', 'dot'];
+  const DRAW_MS = 1300, STAGGER_MS = 90, ERASE_MS = 420;
   // 나타난 지 shownMs, 사라지기 시작한 지 hiddenMs(없으면 null)일 때 선마다 그릴 구간
   function strokeSpan(id, shownMs, hiddenMs = null) {
     const order = Math.max(0, ORDER.indexOf(id)), start = order * STAGGER_MS, own = DRAW_MS - ORDER.length * STAGGER_MS * .5;

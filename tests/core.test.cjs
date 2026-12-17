@@ -627,19 +627,21 @@ test('guide figure: ink lines only, every move drawn, and nothing jumps between 
   for (const move of G.MOVES) {
     // 경로는 숫자와 경로 명령만(색·글자 없음), NaN 없음
     for (const {d} of G.guidePaths(move, 1234)) assert.match(d, /^(|[MQZa0-9. \-]+)$/, move);
-    // 미끄러지듯: 초당 60장으로 6초 동안, 어느 선의 어느 점도 한 장 사이에 3px(그림 폭 240 기준) 넘게 뛰지 않는다
-    let prev = null, worst = 0;
+    // 미끄러지듯: 초당 60장으로 6초 동안, 어느 선의 어느 점도 한 장 사이에 3px(그림 폭 240 기준) 넘게 뛰지 않는다.
+    // 눈 깜빡임만 원래 빠른 동작이라 5px까지(그래도 0.22초에 걸쳐 이어진다)
+    let prev = null, worst = 0, blink = 0;
     for (let f = 0; f < 360; f++) {
       const figure = new Map(G.guideFigure(move, f / 60).strokes.map(s => [s.id, s]));
       if (prev) for (const [id, stroke] of figure) {
         const before = prev.get(id);
-        if (!before || stroke.disc) continue;
+        if (!before) continue;
         if (id === 'head') { for (const p of stroke.points) worst = Math.max(worst, nearest(p, before.points)); continue; }
-        stroke.points.forEach((p, i) => { worst = Math.max(worst, Math.hypot(p[0] - before.points[i][0], p[1] - before.points[i][1])); });
+        stroke.points.forEach((p, i) => { const d = Math.hypot(p[0] - before.points[i][0], p[1] - before.points[i][1]);
+          if (id.startsWith('eye')) blink = Math.max(blink, d); else worst = Math.max(worst, d); });
       }
       prev = figure;
     }
-    assert.ok(worst < 3, `${move} ${worst}`);
+    assert.ok(worst < 3 && blink < 5, `${move} ${worst} ${blink}`);
     // 움직임 줄이기: 시간이 흘러도 같은 그림
     assert.deepEqual(G.guidePaths(move, 0, {reduced: true}), G.guidePaths(move, 5000, {reduced: true}));
   }
@@ -647,14 +649,16 @@ test('guide figure: ink lines only, every move drawn, and nothing jumps between 
   assert.ok(G.guidePaths('turn', 0, {shownMs: 0}).every(p => p.d === ''));
   assert.ok(G.guidePaths('turn', 3000, {shownMs: 3000}).every(p => p.d !== ''));
   assert.ok(G.guidePaths('turn', 3000, {shownMs: 3000, hiddenMs: G.GUIDE_ERASE_MS + 1}).every(p => p.d === ''));
-  // 고개를 돌리면 얼굴이 실제로 돌아간다: 코가 옆으로 가고, 먼 쪽 귀는 사라진다
-  const side = t => { const f = G.guideFigure('turn', t), get = id => f.strokes.find(s => s.id === id);
-    const nose = get('nose').points, ear = id => Math.max(...get(id).points.map(p => p[2]));
-    return {noseX: nose[3][0], left: ear('ear-1'), right: ear('ear1'), pose: f.pose}; };
-  const a = side(0), b = side(1.4);
+  // 고개를 돌리면 동그란 머리 위로 입이 옆으로 미끄러진다
+  const mouthX = t => { const f = G.guideFigure('turn', t); return {x: f.strokes.find(s => s.id === 'mouth').points[3][0], pose: f.pose}; };
+  const a = mouthX(0), b = mouthX(1.4);
   assert.ok(a.pose.yaw < -20 && b.pose.yaw > 20);
-  assert.ok(b.noseX - a.noseX > 25, `${a.noseX} ${b.noseX}`);
-  assert.ok(Math.min(a.left, a.right) < .2 && Math.max(a.left, a.right) > .8);
+  assert.ok(b.x - a.x > 15, `${a.x} ${b.x}`);
+  // 눈은 뜨면 세로로 길고, 찡그리면 납작한 호가 된다
+  const eyeShape = (move, t) => { const p = G.guideFigure(move, t).strokes.find(s => s.id === 'eye1').points, ys = p.map(q => q[1]);
+    return Math.max(...ys) - Math.min(...ys); };
+  const squints = Array.from({length: 28}, (_, i) => eyeShape('squint', i / 10));
+  assert.ok(eyeShape('look', .5) > 8 && Math.min(...squints) < 4, `${eyeShape('look', .5)} ${Math.min(...squints)}`);
   // 사람처럼 끝에서 잠깐 머문다: 끝 근처(|v| > 0.95)에 있는 시간이 단순 사인보다 길다
   const hold = range => Array.from({length: 2800}, (_, i) => Math.abs(range(i / 1000)) > .95).filter(Boolean).length;
   assert.ok(hold(t => G.swing(t)) > 1.5 * hold(t => Math.sin(t * 2 * Math.PI / 2.8)));
