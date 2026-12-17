@@ -3,7 +3,8 @@
   globalThis.__gazeInstalled = true;
   // 시연 게임용: 로컬 서버의 /demo 페이지에만 시선 좌표를 넘긴다(다른 사이트는 사용자의 시선 위치를 못 본다)
   const DEMO_PAGE = ['127.0.0.1', 'localhost'].includes(location.hostname) && location.port === '8765' && location.pathname.startsWith('/demo');
-  const {gazeInput, selectGaze, predictFrame, fitPoseRecords, POSE_STEPS, guideArt, GUIDE_ART_CSS, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+  const {guidePaths, GUIDE_ERASE_MS, svgOpen, INK} = globalThis.GazeGuide;
+  const {gazeInput, selectGaze, predictFrame, fitPoseRecords, POSE_STEPS, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
@@ -93,12 +94,13 @@
       hideCursor();
       // 중지 이유(서버 끊김 등)는 정보 표시를 꺼 두었어도 8초 동안 보여 준다
       shadow.querySelector('#panel').hidden = false;
+      shadow.querySelector('#art').hidden = true;
       const notice = host;
       setTimeout(() => notice?.remove(), 8000);
-      host = null; shadow = null;
+      host = null; shadow = null; artState.move = null;
       return;
     }
-    host?.remove(); host = null; shadow = null;
+    host?.remove(); host = null; shadow = null; artState.move = null;
   }
   function stop(message) { end(message); send({type: 'stop', reason: message}); }
   // 화면 위 실제 크기로 적는다(사이트마다 다른 페이지 확대에 흔들리지 않게). 비교는 core.js sameLayout
@@ -132,10 +134,10 @@
       /* 보정 진행바: 안내(30%) 아래, 점 줄(10·50·90%)과 겹치지 않는 자리 */
       #progress{position:fixed;top:38%;left:50%;transform:translateX(-50%);width:min(480px,60vw);height:8px;border-radius:4px;background:#d1d5db;overflow:hidden}
       #progress>div{height:100%;width:0;background:#21dba0}
-      /* 안내 그림(검은 선만): 점 줄(10·50·90%)을 피하지 않아도 된다. 그림이 나오는 동안 초록 점은 숨긴다 */
-      #art{position:fixed;top:54%;left:50%;transform:translate(-50%,-50%);width:200px;height:150px}
-      #art svg{width:100%;height:100%;display:block}
-      ${GUIDE_ART_CSS}
+      /* 안내 그림(잉크 선만, guide.js): 그림이 나오는 동안 초록 점은 숨기므로 점 줄(10·50·90%)과 겹쳐도 된다 */
+      #art{position:fixed;top:56%;left:50%;transform:translate(-50%,-50%);width:min(300px,34vh);aspect-ratio:240/210}
+      #art svg{width:100%;height:100%;display:block;overflow:visible}
+      #art path{fill:${INK}}
       #guide{position:fixed;top:30%;left:50%;transform:translate(-50%,-50%);font:16px/1.5 system-ui;color:#111827;text-align:center}
       /* 정보 상자는 보기만 한다: 마우스가 통과해서 아래 사이트를 그대로 누를 수 있다 */
       /* 크기를 고정한 칸에 줄마다 자리를 정해 두어 글자 길이·숫자가 바뀌어도 상자 크기가 변하지 않는다(넘치면 …) */
@@ -221,13 +223,36 @@
   function shrinkDot() {
     shadow.querySelector('#dot').animate([{transform: 'translate(-50%,-50%) scale(3)'}, {transform: 'translate(-50%,-50%) scale(1)'}], CAL.settle_ms);
   }
-  // 안내 그림을 띄우거나(move) 지운다(null). 그림이 있는 동안 초록 점과 다음 점 원은 숨긴다
+  // 안내 그림을 띄우거나(move) 지운다(null). 그림이 있는 동안 초록 점과 다음 점 원은 숨긴다.
+  // 선은 펜으로 그려지듯 나타나고, 지울 때는 펜이 떠나듯 사라진다(그동안 점은 이미 보인다). 매 화면 갱신마다 guide.js로 다시 그린다
+  const artState = {move: null, start: 0, hiddenAt: null, frame: 0, paths: new Map()};
+  const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   function showArt(move) {
-    const art = shadow.querySelector('#art');
-    art.innerHTML = move ? guideArt(move) : '';
-    art.hidden = !move;
+    const art = shadow.querySelector('#art'), now = performance.now();
     shadow.querySelector('#dot').hidden = !!move;
     if (move) shadow.querySelector('#next').hidden = true;
+    if (!move) { if (artState.move && artState.hiddenAt === null) artState.hiddenAt = now; return; }
+    if (artState.move === move && artState.hiddenAt === null) return;
+    Object.assign(artState, {move, start: now, hiddenAt: null});
+    art.innerHTML = svgOpen + '</svg>';
+    artState.paths = new Map();
+    art.hidden = false;
+    if (!artState.frame) artState.frame = requestAnimationFrame(drawArt);
+  }
+  function drawArt() {
+    artState.frame = 0;
+    const art = shadow?.querySelector('#art');
+    if (!art || !artState.move) return;
+    const now = performance.now(), hiddenMs = artState.hiddenAt === null ? null : now - artState.hiddenAt;
+    if (hiddenMs !== null && hiddenMs > GUIDE_ERASE_MS) { art.hidden = true; art.innerHTML = ''; artState.move = null; return; }
+    const svg = art.firstElementChild, seen = new Set();
+    for (const {id, d} of guidePaths(artState.move, now - artState.start, {shownMs: now - artState.start, hiddenMs, reduced: reducedMotion()})) {
+      let path = artState.paths.get(id);
+      if (!path) { path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); svg.appendChild(path); artState.paths.set(id, path); }
+      path.setAttribute('d', d); seen.add(id);
+    }
+    for (const [id, path] of artState.paths) if (!seen.has(id)) path.setAttribute('d', '');
+    artState.frame = requestAnimationFrame(drawArt);
   }
   // 보정 첫 안내. 걸리는 시간은 점 시간과 자세 바꾸기 시간으로 계산한다
   function showGuide() {

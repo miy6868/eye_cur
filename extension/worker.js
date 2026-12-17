@@ -71,7 +71,7 @@ async function attach(tabId) {
     if ((needsFocus && !window.focused) || !/^https?:\/\//.test(tab.url || '')) {
       status = '대기 중 · 일반 웹페이지로 돌아오면 자동으로 계속합니다.'; return;
     }
-    await chrome.scripting.executeScript({target: {tabId}, files: ['vendor/es-hangul.js', 'core.js', 'dom.js', 'content.js']});
+    await chrome.scripting.executeScript({target: {tabId}, files: ['vendor/es-hangul.js', 'core.js', 'guide.js', 'dom.js', 'content.js']});
     if (!enabled || expected !== generation) return;
     const {choices} = await chrome.storage.local.get('choices');
     if (!enabled || expected !== generation) return;

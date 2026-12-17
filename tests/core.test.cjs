@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, predictFrame, POSE_STEPS, GUIDE_MOVES, guideArt, GUIDE_ART_CSS, poseSamples, fitPose, fitPoseRecords, posePredict, halfFolds, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, predictFrame, POSE_STEPS, poseSamples, fitPose, fitPoseRecords, posePredict, halfFolds, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -617,21 +617,46 @@ test('measure compares the plain and pose models on the pose round and on clicks
   assert.deepEqual(section.choice, {model: 'pose'});
 });
 
-test('guide art is black lines only and covers the intro and every pose step', () => {
+test('guide figure: ink lines only, every move drawn, and nothing jumps between frames', () => {
+  const G = require('../extension/guide.js');
   // 보정 시작 전('look')과 자세 바꾸기 모든 차례에 그림이 있다
-  for (const move of ['look', ...POSE_STEPS.map(step => step.move)]) {
-    assert.ok(GUIDE_MOVES.includes(move), move);
-    const svg = guideArt(move);
-    assert.match(svg, new RegExp(`class="guide-art ${move}"`));
-    // 채움 없이 검은 선만: 루트가 fill none·검은 선이고, 다른 색·채움을 따로 주는 요소가 없다
-    assert.match(svg, /^<svg [^>]*fill="none" stroke="#111"/);
-    assert.equal((svg.match(/fill=/g) || []).length, 1);
-    assert.equal((svg.match(/stroke=/g) || []).length, 1);
-    assert.doesNotMatch(svg, /<text|<image|style=/);
-    // 그 동작에 맞는 움직임이 CSS에 있다
-    assert.match(GUIDE_ART_CSS, new RegExp(`\\.guide-art\\.${move} `));
+  for (const move of ['look', ...POSE_STEPS.map(step => step.move)]) assert.ok(G.MOVES.includes(move), move);
+  assert.equal(G.INK, '#141413');
+  assert.doesNotMatch(G.svgOpen, /fill=|stroke=|<text|<image/);
+  const nearest = (p, line) => Math.min(...line.map(q => Math.hypot(p[0] - q[0], p[1] - q[1])));
+  for (const move of G.MOVES) {
+    // 경로는 숫자와 경로 명령만(색·글자 없음), NaN 없음
+    for (const {d} of G.guidePaths(move, 1234)) assert.match(d, /^(|[MQZa0-9. \-]+)$/, move);
+    // 미끄러지듯: 초당 60장으로 6초 동안, 어느 선의 어느 점도 한 장 사이에 3px(그림 폭 240 기준) 넘게 뛰지 않는다
+    let prev = null, worst = 0;
+    for (let f = 0; f < 360; f++) {
+      const figure = new Map(G.guideFigure(move, f / 60).strokes.map(s => [s.id, s]));
+      if (prev) for (const [id, stroke] of figure) {
+        const before = prev.get(id);
+        if (!before || stroke.disc) continue;
+        if (id === 'head') { for (const p of stroke.points) worst = Math.max(worst, nearest(p, before.points)); continue; }
+        stroke.points.forEach((p, i) => { worst = Math.max(worst, Math.hypot(p[0] - before.points[i][0], p[1] - before.points[i][1])); });
+      }
+      prev = figure;
+    }
+    assert.ok(worst < 3, `${move} ${worst}`);
+    // 움직임 줄이기: 시간이 흘러도 같은 그림
+    assert.deepEqual(G.guidePaths(move, 0, {reduced: true}), G.guidePaths(move, 5000, {reduced: true}));
   }
-  assert.equal(guideArt('unknown'), '');
-  assert.match(GUIDE_ART_CSS, /prefers-reduced-motion/);
+  // 펜으로 그려지듯 나타나고 지워진다
+  assert.ok(G.guidePaths('turn', 0, {shownMs: 0}).every(p => p.d === ''));
+  assert.ok(G.guidePaths('turn', 3000, {shownMs: 3000}).every(p => p.d !== ''));
+  assert.ok(G.guidePaths('turn', 3000, {shownMs: 3000, hiddenMs: G.GUIDE_ERASE_MS + 1}).every(p => p.d === ''));
+  // 고개를 돌리면 얼굴이 실제로 돌아간다: 코가 옆으로 가고, 먼 쪽 귀는 사라진다
+  const side = t => { const f = G.guideFigure('turn', t), get = id => f.strokes.find(s => s.id === id);
+    const nose = get('nose').points, ear = id => Math.max(...get(id).points.map(p => p[2]));
+    return {noseX: nose[3][0], left: ear('ear-1'), right: ear('ear1'), pose: f.pose}; };
+  const a = side(0), b = side(1.4);
+  assert.ok(a.pose.yaw < -20 && b.pose.yaw > 20);
+  assert.ok(b.noseX - a.noseX > 25, `${a.noseX} ${b.noseX}`);
+  assert.ok(Math.min(a.left, a.right) < .2 && Math.max(a.left, a.right) > .8);
+  // 사람처럼 끝에서 잠깐 머문다: 끝 근처(|v| > 0.95)에 있는 시간이 단순 사인보다 길다
+  const hold = range => Array.from({length: 2800}, (_, i) => Math.abs(range(i / 1000)) > .95).filter(Boolean).length;
+  assert.ok(hold(t => G.swing(t)) > 1.5 * hold(t => Math.sin(t * 2 * Math.PI / 2.8)));
   assert.ok(SETTINGS.calibration.intro_ms > 0 && SETTINGS.calibration.preview_ms > 0);
 });
