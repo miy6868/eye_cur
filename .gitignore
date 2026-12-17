@@ -11,4 +11,3 @@ runtime.json
 logs/
 *.kate-swp
 checkerboard.png
-camera_intrinsics.json

@@ -47,7 +47,6 @@ document.querySelector('#recalibrate').onclick = async () => {
   // 팝업이 떠 있으면 페이지에 초점이 없어 보정이 시작되지 않으므로 닫는다
   window.close();
 };
-document.querySelector('#report').onclick = () => chrome.tabs.create({url: chrome.runtime.getURL('report.html')});
 // 스위치를 바꾸면 저장소에 쓰고, 열려 있는 페이지가 storage 변경을 듣고 바로 반영한다
 info.onchange = () => chrome.storage.local.set({showInfo: info.checked});
 keyboard.onchange = () => chrome.storage.local.set({autoKeyboard: keyboard.checked});

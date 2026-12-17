@@ -110,9 +110,7 @@ def face_warp(points, camera, distortion):
             # 시선을 카메라 기준으로 되돌릴 때 쓰는 정규화 회전(행 = right, down, forward)과 얼굴 중심(카메라 기준 mm).
             # 보정 기록에도 남아서, 나중에 같은 기록으로 시선 입력 방식(정규화/카메라/평면)을 비교할 수 있다
             "normRotation": [round(float(v), 5) for v in transform.reshape(-1)],
-            "faceCenter": [round(float(v), 1) for v in center],
-            # 두 눈 가운데(눈꼬리 4개 평균, 카메라 기준 mm): 시선이 실제로 나가는 곳. 보정 기록에 남겨 나중에 다른 보정 방법을 시험할 때 쓴다
-            "eyeCenter": [round(float(v), 1) for v in face_camera[:4].mean(axis=0)]}
+            "faceCenter": [round(float(v), 1) for v in center]}
     return warp, head
 
 
@@ -211,7 +209,7 @@ class Tracker:
         self.gaze_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gaze-inference")
         self.gaze_future = None
         self.gaze_blocked_until = 0
-        # 잰 카메라 파라미터(./start.sh camera). 파일이 없으면 None이고 추정값을 쓴다
+        # 잰 카메라 파라미터(scripts/calibrate_camera.py). 비었으면 None이고 추정값을 쓴다
         intrinsics = load_intrinsics(CONFIG["camera_intrinsics"])
         self.undistorter = Undistorter(intrinsics) if intrinsics else None
         try:

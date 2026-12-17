@@ -7,18 +7,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
 from backend.config import CONFIG
-from backend.intrinsics import intrinsics_id
 
 ROOT = Path(__file__).resolve().parents[1]
 runtime_path = ROOT / "runtime.json"
 # 보정 분석용 기록. 한 줄에 보정 한 번 (시선 값·점 위치·검증 결과, 카메라 이미지는 없음)
 LOG_FILE = ROOT / "logs" / "pursuit.jsonl"
-CLICK_LOG_FILE = ROOT / "logs" / "clicks.jsonl"  # 클릭마다 한 줄: 효과 비교가 실제 쓰는 동안의 오차를 재는 데만 쓴다(보정에는 안 씀)
+CLICK_LOG_FILE = ROOT / "logs" / "clicks.jsonl"  # 클릭마다 한 줄: 클릭 연속 보정 비교용
 # 사용자가 직접 넣는 키보드 추천 단어. 한 줄에 하나, #부터는 설명
 WORDS_FILE = ROOT / "my_words.txt"
 if runtime_path.exists():
@@ -43,36 +41,6 @@ def my_words():
         return []
     lines = (line.split("#")[0].strip() for line in text.splitlines())
     return list(dict.fromkeys(line for line in lines if line))  # 빈 줄·중복 제거, 순서 유지
-
-
-def settings_message():
-    """확장이 쓰는 조정 값(config.toml). calibration.camera = 잰 카메라 값 이름(estimated면 아직 안 잼)."""
-    values = {name: dict(CONFIG.get(name, {})) for name in ("click", "select", "calibration", "scroll", "keyboard", "shortcuts")}
-    values["calibration"]["camera"] = intrinsics_id(CONFIG.get("camera_intrinsics", ""))
-    return {"type": "settings", **values, "words": my_words()}
-
-
-def tail_lines(path, limit):
-    """기록 파일의 마지막 limit줄(JSON). 깨진 줄은 건너뛴다."""
-    if not path.exists():
-        return []
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-limit:]
-    result = []
-    for line in lines:
-        with contextlib.suppress(ValueError):
-            result.append(json.loads(line))
-    return result
-
-
-@app.get("/logs")
-async def logs(request: Request):
-    """효과 비교 화면(확장의 report.html)이 읽는 기록. 확장에서 온 요청만 받는다(다른 웹페이지가 시선 기록을 못 읽게)."""
-    if not request.headers.get("origin", "").startswith("chrome-extension://"):
-        return JSONResponse({"error": "forbidden"}, status_code=403)
-    settings = settings_message()
-    return {"calibrations": tail_lines(LOG_FILE, 60), "clicks": tail_lines(CLICK_LOG_FILE, 3000),
-            "saving": CONFIG.get("save_calibration_log", True),
-            "settings": {name: settings[name] for name in ("select", "calibration")}}
 
 
 @app.get("/health")
@@ -129,7 +97,7 @@ async def socket(ws: WebSocket):
 
     try:
         # 확장이 쓰는 조정 값(config.toml). 워커가 기억했다가 새로 붙는 페이지에도 넘긴다
-        await send(settings_message())
+        await send({"type": "settings", **{name: CONFIG.get(name, {}) for name in ("click", "select", "calibration", "scroll", "keyboard", "shortcuts")}, "words": my_words()})
         await send({"type": "status", "message": "CPU 모델과 카메라 준비 중…"})
         from backend.tracker import Tracker
         tracker = await loop.run_in_executor(executor, Tracker)
@@ -184,7 +152,6 @@ if __name__ == "__main__":
     from backend.camera import choose_camera
     choose_camera()
     print(f"\n확장 프로그램 연결 토큰: {TOKEN}")
-    print("테스트 페이지: http://127.0.0.1:8765/demo")
-    print("효과 비교: 확장 프로그램 팝업의 '효과 비교 보기'\n")
+    print("테스트 페이지: http://127.0.0.1:8765/demo\n")
     # 메시지 크기 상한: 보정 기록(표본 수백 개, 약 40~100KB)이 들어가도록 1MB. 너무 큰 메시지는 여전히 거부한다
     uvicorn.run(app, host="127.0.0.1", port=8765, ws_max_size=1024 * 1024)
