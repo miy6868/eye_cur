@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, predictFrame, POSE_STEPS, poseSamples, fitPose, fitPoseRecords, posePredict, halfFolds, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, predictFrame, POSE_STEPS, GUIDE_MOVES, guideArt, GUIDE_ART_CSS, poseSamples, fitPose, fitPoseRecords, posePredict, halfFolds, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -615,4 +615,23 @@ test('measure compares the plain and pose models on the pose round and on clicks
   const section = measure.report(calibrations, clicks, {...DEFAULT_CURRENT, gaze_input: 'plane', model: 'plain'}).find(s => s.id === 'pose');
   assert.equal(section.enough, true);
   assert.deepEqual(section.choice, {model: 'pose'});
+});
+
+test('guide art is black lines only and covers the intro and every pose step', () => {
+  // 보정 시작 전('look')과 자세 바꾸기 모든 차례에 그림이 있다
+  for (const move of ['look', ...POSE_STEPS.map(step => step.move)]) {
+    assert.ok(GUIDE_MOVES.includes(move), move);
+    const svg = guideArt(move);
+    assert.match(svg, new RegExp(`class="guide-art ${move}"`));
+    // 채움 없이 검은 선만: 루트가 fill none·검은 선이고, 다른 색·채움을 따로 주는 요소가 없다
+    assert.match(svg, /^<svg [^>]*fill="none" stroke="#111"/);
+    assert.equal((svg.match(/fill=/g) || []).length, 1);
+    assert.equal((svg.match(/stroke=/g) || []).length, 1);
+    assert.doesNotMatch(svg, /<text|<image|style=/);
+    // 그 동작에 맞는 움직임이 CSS에 있다
+    assert.match(GUIDE_ART_CSS, new RegExp(`\\.guide-art\\.${move} `));
+  }
+  assert.equal(guideArt('unknown'), '');
+  assert.match(GUIDE_ART_CSS, /prefers-reduced-motion/);
+  assert.ok(SETTINGS.calibration.intro_ms > 0 && SETTINGS.calibration.preview_ms > 0);
 });

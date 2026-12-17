@@ -3,7 +3,7 @@
   globalThis.__gazeInstalled = true;
   // 시연 게임용: 로컬 서버의 /demo 페이지에만 시선 좌표를 넘긴다(다른 사이트는 사용자의 시선 위치를 못 본다)
   const DEMO_PAGE = ['127.0.0.1', 'localhost'].includes(location.hostname) && location.port === '8765' && location.pathname.startsWith('/demo');
-  const {gazeInput, selectGaze, predictFrame, fitPoseRecords, POSE_STEPS, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+  const {gazeInput, selectGaze, predictFrame, fitPoseRecords, POSE_STEPS, guideArt, GUIDE_ART_CSS, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
@@ -114,7 +114,7 @@
     if (sameLayout(saved?.layout, layout) && saved.model?.method === calibrationMethod()) model = saved.model;
     else if (saved) send({type: 'calibrationInvalid'});
     // step: 몇 번째 점인지(0~17), pose: 자세 바꾸기 몇 번째 차례인지(9점 중엔 null), records: 지금 점에서 모은 기록, log: 서버에 남길 모든 기록
-    calibration = model ? null : {shownAt: null, createdAt: performance.now(), step: 0, pose: null, records: [], log: [],
+    calibration = model ? null : {shownAt: null, createdAt: performance.now(), intro: false, previewAt: null, step: 0, pose: null, records: [], log: [],
       points: CALIBRATION_POINTS.map(target => ({target, medians: []}))};
     host = document.createElement('div');
     host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
@@ -132,6 +132,10 @@
       /* 보정 진행바: 안내(30%) 아래, 점 줄(10·50·90%)과 겹치지 않는 자리 */
       #progress{position:fixed;top:38%;left:50%;transform:translateX(-50%);width:min(480px,60vw);height:8px;border-radius:4px;background:#d1d5db;overflow:hidden}
       #progress>div{height:100%;width:0;background:#21dba0}
+      /* 안내 그림(검은 선만): 점 줄(10·50·90%)을 피하지 않아도 된다. 그림이 나오는 동안 초록 점은 숨긴다 */
+      #art{position:fixed;top:54%;left:50%;transform:translate(-50%,-50%);width:200px;height:150px}
+      #art svg{width:100%;height:100%;display:block}
+      ${GUIDE_ART_CSS}
       #guide{position:fixed;top:30%;left:50%;transform:translate(-50%,-50%);font:16px/1.5 system-ui;color:#111827;text-align:center}
       /* 정보 상자는 보기만 한다: 마우스가 통과해서 아래 사이트를 그대로 누를 수 있다 */
       /* 크기를 고정한 칸에 줄마다 자리를 정해 두어 글자 길이·숫자가 바뀌어도 상자 크기가 변하지 않는다(넘치면 …) */
@@ -186,7 +190,7 @@
       #overlay .on{background:#176cff}
       .empty{border-radius:2vh;background:#ffffff08}
       </style>
-      <div id="veil"><div id="guide"></div><div id="progress"><div></div></div><div id="next"></div><div id="dot"></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
+      <div id="veil"><div id="guide"></div><div id="progress"><div></div></div><div id="next"></div><div id="dot"></div><div id="art" hidden></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
       <div id="overlay" hidden></div>
       <div id="raw" hidden></div><div id="cursor" hidden></div><div id="target" hidden></div><div id="timer" hidden><div id="ring"></div><div id="timerLabel"></div></div>
       <div id="panel"><span id="eyes">눈 상태 준비 중</span><span id="mouth"></span><span id="quality"></span><span id="filter"></span><span id="jitter"></span><span id="head"></span><span id="perf"></span><span id="status"></span><span id="eyesize"></span><canvas id="graph" width="200" height="50"></canvas></div>`;
@@ -198,7 +202,11 @@
     showFilterName();
     shadow.querySelector('#panel').classList.toggle('calibrating', !!calibration);
     applyInfo();
-    if (calibration) { showGuide(); showPoint(null); status('9점 보정 · 카메라 연결 대기 중…'); }
+    if (calibration) {
+      showGuide(); showPoint(null); status('9점 보정 · 카메라 연결 대기 중…');
+      // 시작 전 안내 그림: 머리는 두고 눈으로만 점을 따라간다. 그동안 점은 숨긴다
+      if (CAL.intro_ms > 0) { calibration.intro = true; showArt('look'); }
+    }
     else { shadow.querySelector('#veil').hidden = true; status('저장된 보정으로 계속합니다 · 어긋나면 확장 아이콘의 다시 보정을 누르세요.'); }
     timer = setInterval(() => {
       if (!running) return;
@@ -213,16 +221,37 @@
   function shrinkDot() {
     shadow.querySelector('#dot').animate([{transform: 'translate(-50%,-50%) scale(3)'}, {transform: 'translate(-50%,-50%) scale(1)'}], CAL.settle_ms);
   }
+  // 안내 그림을 띄우거나(move) 지운다(null). 그림이 있는 동안 초록 점과 다음 점 원은 숨긴다
+  function showArt(move) {
+    const art = shadow.querySelector('#art');
+    art.innerHTML = move ? guideArt(move) : '';
+    art.hidden = !move;
+    shadow.querySelector('#dot').hidden = !!move;
+    if (move) shadow.querySelector('#next').hidden = true;
+  }
   // 보정 첫 안내. 걸리는 시간은 점 시간과 자세 바꾸기 시간으로 계산한다
   function showGuide() {
     const steps = poseSteps();
-    const total = Math.round((CALIBRATION_ORDER.length * (CAL.settle_ms + CAL.collect_ms) + steps.length * CAL.pose_ms) / 1000);
+    const total = Math.round((CAL.intro_ms + CALIBRATION_ORDER.length * (CAL.settle_ms + CAL.collect_ms) + steps.length * (CAL.preview_ms + CAL.pose_ms)) / 1000);
     shadow.querySelector('#guide').innerHTML = '머리를 고정하고 초록 점을 바라보세요. 점이 작아지면 가운데를 봅니다.<br>회색 점선 원은 다음 점 자리입니다 · 9개 점을 앞으로 한 번, 거꾸로 한 번' +
       (steps.length ? '<br>그다음엔 점을 보면서 안내대로 고개·자리·눈 크기를 바꿉니다' : '') + ` · 약 ${total}초`;
   }
   // 자세 바꾸기 차례 하나: 점은 그대로 두고 안내만 바꾼다. 점을 계속 보면서 움직이므로 목표 점을 안다
+  // 차례마다 먼저 preview_ms 동안 그림으로 동작을 보여 주고(점 숨김, 기록 안 모음), 그다음 점을 띄우고 따라 하게 한다
   function showPoseStep(now) {
     const step = poseSteps()[calibration.pose];
+    if (CAL.preview_ms > 0) {
+      calibration.previewAt = now;
+      showArt(step.move);
+      shadow.querySelector('#guide').innerHTML = `<b>자세 바꾸기 ${calibration.pose + 1}/${poseSteps().length} · 미리 보기</b><br>${step.text}<br>그림처럼 움직이면 됩니다 · 곧 초록 점이 나옵니다`;
+      return;
+    }
+    startPoseAction(now);
+  }
+  function startPoseAction(now) {
+    const step = poseSteps()[calibration.pose];
+    calibration.previewAt = null;
+    showArt(null);
     calibration.shownAt = now;
     calibration.records = [];
     const dot = shadow.querySelector('#dot');
@@ -251,6 +280,13 @@
     if (calibration.shownAt === null) {
       // 카메라가 늦게 켜져도 첫 점 시간이 먼저 흐르지 않도록 첫 시선 결과에서 시계를 시작한다
       if (!Array.isArray(frame.gaze)) return;
+      if (calibration.intro) {
+        // 카메라가 늦게 켜져도 그림은 끝까지 보인다. 끝나면 점을 띄우고 거기서부터 lead를 다시 잰다
+        if (now < calibration.createdAt + CAL.intro_ms) { status('보정 안내 · 머리는 그대로 두고 눈으로만 초록 점을 따라가세요'); return; }
+        calibration.intro = false;
+        calibration.createdAt = now;
+        showArt(null); showPoint(null);
+      }
       if (now < calibration.createdAt + CAL.settle_ms + CAL.lead_ms) { status('곧 보정을 시작합니다 · 초록 점을 바라보세요'); return; }
       calibration.shownAt = now;
       shrinkDot(); // 진짜 시작: 켤 때 한 번 줄어든 첫 점이 여기서 한 번 더 줄어들며 '이제 본다'를 알린다
@@ -274,16 +310,24 @@
   }
   // 자세 바꾸기: 차례마다 CAL.pose_ms 동안, 점이 옮겨 간 뒤 settle_ms가 지나면 모든 기록을 모은다
   function calibratePose(frame, now) {
-    const steps = poseSteps(), elapsed = now - calibration.shownAt;
+    const steps = poseSteps(), pointMs = CAL.settle_ms + CAL.collect_ms, stepMs = CAL.preview_ms + CAL.pose_ms;
+    const total = CALIBRATION_ORDER.length * pointMs + steps.length * stepMs;
+    const before = CALIBRATION_ORDER.length * pointMs + calibration.pose * stepMs;
+    if (calibration.previewAt !== null) {
+      const shown = now - calibration.previewAt;
+      shadow.querySelector('#progress>div').style.width = `${(before + Math.min(shown, CAL.preview_ms)) / total * 100}%`;
+      status(`자세 바꾸기 ${calibration.pose + 1}/${steps.length} 미리 보기 · ${steps[calibration.pose].text}`);
+      if (shown < CAL.preview_ms) return;
+      startPoseAction(now);
+      return;
+    }
+    const elapsed = now - calibration.shownAt;
     const record = gazeRecord(frame, now, calibration.shownAt);
     if (record && record.time >= CAL.settle_ms) {
       annotate(record, frame);
       calibration.log.push({...record, pose: calibration.pose});
     }
-    const pointMs = CAL.settle_ms + CAL.collect_ms;
-    const total = CALIBRATION_ORDER.length * pointMs + steps.length * CAL.pose_ms;
-    const done = CALIBRATION_ORDER.length * pointMs + calibration.pose * CAL.pose_ms + Math.min(elapsed, CAL.pose_ms);
-    shadow.querySelector('#progress>div').style.width = `${done / total * 100}%`;
+    shadow.querySelector('#progress>div').style.width = `${(before + CAL.preview_ms + Math.min(elapsed, CAL.pose_ms)) / total * 100}%`;
     status(`자세 바꾸기 ${calibration.pose + 1}/${steps.length} · ${steps[calibration.pose].text}`);
     if (elapsed < CAL.pose_ms) return;
     calibration.pose++;
@@ -353,7 +397,7 @@
       calibration.result = {rms, pixelRms};
       const message = `점 오차 약 ${pixelRms}px로 기준보다 큽니다. 그래도 사용하거나 다시 보정하세요.`;
       shadow.querySelector('#guide').textContent = message;
-      shadow.querySelector('#dot').hidden = true;
+      showArt(null); shadow.querySelector('#dot').hidden = true;
       shadow.querySelector('#progress').hidden = true;
       shadow.querySelector('#choices').hidden = false;
       status(message);
@@ -377,7 +421,7 @@
   function calibrationFailed(message) {
     running = false; clearInterval(timer); invalidate();
     shadow.querySelector('#guide').textContent = message;
-    shadow.querySelector('#dot').hidden = true;
+    showArt(null); shadow.querySelector('#dot').hidden = true;
     shadow.querySelector('#next').hidden = true;
     shadow.querySelector('#progress').hidden = true;
     // 실패 화면에서 바로 다시 할 수 있게 다시 보정 버튼만 보여 준다

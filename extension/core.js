@@ -5,7 +5,7 @@
   const SETTINGS = {
     click: {mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
     select: {dwell_ms: 300, switch_margin_px: 30, method: 'nearest', bayes_half_life_ms: 400, bayes_dwell_ms: 150, bayes_share: .35, bayes_sigma_px: 25, bayes_none_sigmas: 2},
-    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', model: 'pose', pose_round: true, pose_ms: 4500, camera: 'estimated'},
+    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', model: 'pose', pose_round: true, pose_ms: 4500, intro_ms: 3500, preview_ms: 2600, camera: 'estimated'},
     scroll: {band: .25, min_px: 150, max_px: 1200},
     keyboard: {height: 75},
   };
@@ -57,6 +57,37 @@
     {point: [.1, .9], move: 'shift', text: '점을 보면서 몸을 왼쪽·오른쪽으로 옮겨 앉으세요'},
     {point: [.5, .1], move: 'tilt', text: '점을 보면서 고개를 왼쪽·오른쪽으로 갸웃하세요'},
   ];
+  // 보정 안내 그림: 검은 선만 쓴 얼굴 하나로 할 일을 보여 준다(채움·색 없음). 'look'은 보정 시작 전, 나머지는 POSE_STEPS의 move
+  // 위쪽 작은 원이 초록 점 자리다. 'look'에서는 점이 움직이고 눈동자만 따라가고, 자세 그림에서는 점이 그대로고 눈동자가 점을 계속 본다
+  const GUIDE_MOVES = ['look', 'turn', 'near', 'nod', 'squint', 'shift', 'tilt'];
+  function guideArt(move) {
+    if (!GUIDE_MOVES.includes(move)) return '';
+    const eye = x => `<g class="eye"><path d="M${x - 10} 70 Q${x} 61 ${x + 10} 70 Q${x} 79 ${x - 10} 70"/><circle class="pupil" cx="${x}" cy="69" r="2.6"/></g>`;
+    return `<svg class="guide-art ${move}" viewBox="0 0 200 150" fill="none" stroke="#111" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+      `<circle class="dot" cx="100" cy="12" r="4"/>` +
+      `<g class="head"><circle cx="100" cy="78" r="42"/><g class="face">${eye(84)}${eye(116)}<path d="M93 100 L107 100"/></g></g></svg>`;
+  }
+  // 그림 움직임. 한 번 왕복이 2.4초라 미리 보기(preview_ms) 동안 한 번은 다 보인다
+  const GUIDE_ART_CSS = `
+    .guide-art *{transform-box:fill-box;transform-origin:center;vector-effect:non-scaling-stroke}
+    .guide-art .head{transform-box:view-box;transform-origin:100px 78px}
+    .guide-art.look .dot{animation:art-x 2.4s ease-in-out infinite alternate;--a:-56px;--b:56px}
+    .guide-art.look .pupil{animation:art-x 2.4s ease-in-out infinite alternate;--a:-5px;--b:5px}
+    .guide-art.turn .face{animation:art-x 2.4s ease-in-out infinite alternate;--a:-11px;--b:11px}
+    .guide-art.turn .pupil{animation:art-x 2.4s ease-in-out infinite alternate;--a:4px;--b:-4px}
+    .guide-art.near .head{animation:art-scale 2.4s ease-in-out infinite alternate}
+    .guide-art.nod .face{animation:art-y 2.4s ease-in-out infinite alternate;--a:-11px;--b:11px}
+    .guide-art.nod .pupil{animation:art-y 2.4s ease-in-out infinite alternate;--a:3px;--b:-3px}
+    .guide-art.squint .eye{animation:art-squint 2.4s ease-in-out infinite alternate}
+    .guide-art.shift .head{animation:art-x 2.4s ease-in-out infinite alternate;--a:-38px;--b:38px}
+    .guide-art.shift .pupil{animation:art-x 2.4s ease-in-out infinite alternate;--a:3px;--b:-3px}
+    .guide-art.tilt .head{animation:art-tilt 2.4s ease-in-out infinite alternate}
+    @keyframes art-x{from{transform:translateX(var(--a))}to{transform:translateX(var(--b))}}
+    @keyframes art-y{from{transform:translateY(var(--a))}to{transform:translateY(var(--b))}}
+    @keyframes art-scale{from{transform:scale(.72)}to{transform:scale(1.12)}}
+    @keyframes art-squint{from{transform:scaleY(1)}to{transform:scaleY(.22)}}
+    @keyframes art-tilt{from{transform:rotate(-16deg)}to{transform:rotate(16deg)}}
+    @media (prefers-reduced-motion:reduce){.guide-art *{animation:none!important}}`;
   function solve(matrix, vector) {
     const a = matrix.map((row, i) => [...row, vector[i]]);
     for (let i = 0; i < a.length; i++) {
@@ -779,6 +810,6 @@
   function distanceToRect(x, y, rect) {
     return Math.hypot(Math.max(rect[0] - x, 0, x - rect[0] - rect[2]), Math.max(rect[1] - y, 0, y - rect[1] - rect[3]));
   }
-  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, fit, predict, predictFrame, POSE_STEPS, POSE_FEATURES, poseSample, poseInput, poseSamples, fitPose, fitPoseRecords, posePredict, poseRms, poseHeldOut, pointFolds, halfFolds, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
+  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, fit, predict, predictFrame, POSE_STEPS, POSE_FEATURES, GUIDE_MOVES, guideArt, GUIDE_ART_CSS, poseSample, poseInput, poseSamples, fitPose, fitPoseRecords, posePredict, poseRms, poseHeldOut, pointFolds, halfFolds, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
   if (typeof module !== 'undefined') module.exports = globalThis.GazeCore;
 })();

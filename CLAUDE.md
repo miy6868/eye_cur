@@ -63,7 +63,7 @@
 ## 테스트 파일
 | 파일 | 대상 |
 |---|---|
-| `tests/core.test.cjs` | core.js 전부(클릭 판정·메뉴용 long, 회귀, 필터, 선택기, 보정 순서·중앙값, 자세 보정 모델(표본, 섞인 자세 정확도, 범위 고정), 클릭 보정이 없는지, 눈 크기, 추천, 조합 글자 바꾸기, 스크롤 속도), measure.js(합성 보정·클릭 기록으로 비교와 추천) |
+| `tests/core.test.cjs` | core.js 전부(클릭 판정·메뉴용 long, 회귀, 필터, 선택기, 보정 순서·중앙값, 자세 보정 모델(표본, 섞인 자세 정확도, 범위 고정), 안내 그림(검은 선만, 모든 동작), 클릭 보정이 없는지, 눈 크기, 추천, 조합 글자 바꾸기, 스크롤 속도), measure.js(합성 보정·클릭 기록으로 비교와 추천) |
 | `tests/worker.test.cjs` | worker.js를 가짜 `chrome`·WebSocket·타이머로 `vm`에서 실행(`harness()`). 탭 전환, 재연결, 보정 저장/폐기, 초점 처리, iframe 중계, 탭 고르기(`listTabs`/`switchTab`), 효과 비교에서 고른 값(`choices`) 얹기 |
 | `tests/test_backend.py` | `/health`, `/demo` 페이지들, 소켓 인증·정리·처음 `settings`(잰 카메라 이름 포함), 보정·클릭 기록 저장, `/logs`는 확장만 읽음 |
 | `tests/test_gaze_geometry.py`, `test_intrinsics.py` | 시선 되돌리기(머리 자세가 달라도 같은 평면 점), 카메라 파라미터(체스판 찾기, 알려진 카메라 되찾기, 크기 맞추기, 표 다시 쓰기) |
@@ -95,6 +95,7 @@ config.toml 밖에 있는 값:
 | 메뉴 버튼 글자 크기 | `extension/content.js` 스타일 `#overlay button{font}` |
 | 탭 카드 수, 추천 수 | `extension/content.js` `TABS_PER_PAGE`, `core.js` `suggest`의 `count` |
 | 보정 점·순서 | `extension/core.js` `CALIBRATION_POINTS`/`CALIBRATION_ORDER` |
+| 보정 안내 그림(검은 선 애니메이션) | `extension/core.js` `guideArt`/`GUIDE_ART_CSS`/`GUIDE_MOVES`, 시간은 config `intro_ms`/`preview_ms`, 위치는 content.js 스타일 `#art` |
 | 자세 바꾸기 단계·자세 보정 모델 | `extension/core.js` `POSE_STEPS`, `POSE_FEATURES`, `POSE_PENALTY`, `POSE_HUBER`, `POSE_CHUNK`/`POSE_BLOCK` |
 | 후보 탐색 반경 | `extension/content.js` `candidates()` |
 | 떨림 필터 목록·기본 | `extension/core.js` `FILTERS`, `DEFAULT_FILTER`(F 키로 순환) |
