@@ -1,7 +1,8 @@
 """카메라 내부 파라미터(초점거리·중심·렌즈 왜곡): 파일 읽기, 영상 크기 맞추기, 왜곡 펴기, 체스판으로 재기.
 
 scripts/calibrate_camera.py가 휴대폰·태블릿 화면에 띄운 체스판으로 재서 JSON으로 저장하고,
-Tracker가 config.toml camera_intrinsics로 읽는다. 재지 않으면 Tracker는 추정값(초점거리 = 영상 긴 변)을 쓴다.
+Tracker가 config.toml camera_intrinsics로 읽는다. 재지 않으면 Tracker는 추정값(estimate_camera_matrix: 초점거리 ≈ 영상 긴 변 × 0.82)을 쓴다.
+camera_intrinsics = "auto"면 저장소 폴더의 camera_intrinsics.json을 자동으로 읽는다(없으면 추정값).
 """
 import json
 from pathlib import Path
@@ -18,10 +19,53 @@ def intrinsics_path(value):
     return path if path.is_absolute() else ROOT / path
 
 
+def estimate_camera_matrix(width, height, hfov_factor=0.82):
+    """재지 않은 카메라의 추정 카메라 행렬(핀홀, 렌즈 왜곡 없음). 중심은 영상 한가운데, 초점거리 = hfov_factor × 영상 긴 변.
+
+    일반 노트북·USB 웹캠의 실제 초점거리는 영상 긴 변의 약 0.70~0.85배라서, 기존처럼 1.0배로 잡으면
+    초점거리가 크게 틀린다. 중간값 0.82를 쓰면 미보정 초점거리 오차를 기존의 절반 수준으로 줄인다.
+    """
+    focal = float(hfov_factor) * float(max(width, height))
+    return np.array([[focal, 0.0, width / 2.0],
+                     [0.0, focal, height / 2.0],
+                     [0.0, 0.0, 1.0]], dtype=np.float64)
+
+
+def _load_auto_intrinsics():
+    """저장소 폴더의 camera_intrinsics.json을 읽는다. 없으면 조용히 None, 깨졌으면 짧은 경고 후 None(학교 PC에서도 죽지 않게)."""
+    path = ROOT / "camera_intrinsics.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON 최상위가 객체가 아닙니다.")
+        if "camera_matrix" not in data:
+            raise ValueError("camera_matrix가 없습니다.")
+        camera = np.array(data["camera_matrix"], dtype=np.float64)
+        if camera.shape != (3, 3):
+            raise ValueError("camera_matrix는 3×3이어야 합니다.")
+        if not np.all(np.isfinite(camera)) or camera[0, 0] <= 0 or camera[1, 1] <= 0:
+            raise ValueError("camera_matrix 값이 유한하지 않거나 초점거리가 0 이하입니다.")
+        distortion = np.array(data.get("dist_coefficients", []), dtype=np.float64).reshape(-1)
+        if not np.all(np.isfinite(distortion)):
+            raise ValueError("dist_coefficients 값이 유한하지 않습니다.")
+    except (OSError, UnicodeDecodeError, ValueError, TypeError) as e:  # json.JSONDecodeError는 ValueError의 하위 클래스
+        print(f"camera_intrinsics.json 파일을 읽지 못해 추정값을 씁니다: {e}", flush=True)
+        return None
+    data["camera_matrix"] = camera
+    data["dist_coefficients"] = distortion
+    return data
+
+
 def load_intrinsics(value):
-    """config.toml camera_intrinsics → {"camera_matrix", "dist_coefficients", "image_size"?} 또는 None(비었으면)."""
+    """config.toml camera_intrinsics → {"camera_matrix", "dist_coefficients", "image_size"?} 또는 None(비었으면).
+
+    "auto"(대소문자·공백 무시)는 저장소 폴더의 camera_intrinsics.json이 있으면 읽고, 없거나 깨졌으면 None(추정값)."""
     if not value:
         return None
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return _load_auto_intrinsics()
     data = json.loads(intrinsics_path(value).read_text(encoding="utf-8-sig"))
     camera = np.array(data["camera_matrix"], dtype=np.float64)
     if camera.shape != (3, 3):

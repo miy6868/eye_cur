@@ -1,11 +1,28 @@
 (() => {
   if (globalThis.GazeCore) return;
-  // 조정 값. 실제 값은 config.toml에 있고, 서버가 켜질 때 settings 메시지로 보내면 configure()가 덮어쓴다.
-  // 여기 숫자는 서버 값이 오기 전·테스트에서 쓰는 기본값이다(config.toml과 같게 둔다). 각 값의 뜻은 config.toml 주석
+  // 선택 모듈(자세 모델·작은 눈·빠른 보정·자세 필터). Node에서는 require, 크롬에서는 먼저 주입된 전역을 쓴다.
+  // 없어도 core.js는 그대로 동작한다: manifest content_scripts로 모든 iframe에 core.js만 단독으로 들어가기 때문이다
+  const loadHelper = (rel, globalName) => {
+    if (typeof module !== 'undefined' && typeof require === 'function') {
+      try {
+        const loaded = require(rel);
+        // 같은 파일이 이미 전역으로 올라와 있으면 module.exports가 비어 있을 수 있다
+        if (loaded && Object.keys(loaded).length) return loaded;
+      } catch { /* 선택 모듈 */ }
+    }
+    return globalThis[globalName] || null;
+  };
+  let PoseMod = null, SmallEyeMod = null, FastCalMod = null, PoseFilterMod = null;
+  // 조정 값. 실제 값은 config.toml에 있고, 서버가 연결되면 settings 메시지로 보내 configure()가 덮어쓴다.
+  // SETTINGS.calibration 등 여기 숫자는 서버 settings가 오기 전·테스트에서 쓰는 기본값일 뿐이라 config.toml과 달라도 된다(빠른 보정 시간 값은 settings가 온 뒤 config.toml 값이 쓰인다). 각 값의 뜻은 config.toml 주석
   const SETTINGS = {
     click: {mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
     select: {dwell_ms: 300, switch_margin_px: 30, method: 'nearest', bayes_half_life_ms: 400, bayes_dwell_ms: 150, bayes_share: .35, bayes_sigma_px: 25, bayes_none_sigmas: 2},
-    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06},
+    // mode: 'fast'(점 10개, 시선이 안정되면 바로 넘어가는 빠른 보정) | 'standard'(점 9개 × 2바퀴 = 18단계).
+    // lead_ms·settle_ms·collect_ms·min_records·timeout_ms는 standard 18단계가 쓰는 값이다(fast는 fast_cal.js FAST_CAL_DEFAULTS를 쓴다).
+    // bottom_settle_ms·min_collect_ms·lock_records·lock_mad_rad·lock_mad_mm은 fast 전용이고 서버가 보내면 덮어쓴다
+    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06,
+      mode: 'fast', bottom_settle_ms: 500, min_collect_ms: 520, lock_records: 6, lock_mad_rad: .025, lock_mad_mm: 24},
     scroll: {band: .25, min_px: 150, max_px: 1200},
     keyboard: {height: 75},
   };
@@ -46,6 +63,10 @@
   // 앞으로 한 바퀴 + 거꾸로 한 바퀴. 점마다 두 번 본 시각의 평균이 같아져서,
   // 시간이 지나며 천천히 밀리는 시선 값(드리프트)이 모든 점에 똑같이 더해진다 → 점 사이 관계가 틀어지지 않는다
   const CALIBRATION_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+  // 보정 점 순서: 빠른 보정이면 10단계(가운데 → 9점 → 가운데), 아니면 18단계. 빠른 보정 모듈이 없으면 항상 18단계
+  function calibrationOrder(cal = SETTINGS.calibration) {
+    return cal?.mode === 'fast' && FastCalMod?.FAST_CALIBRATION_ORDER ? FastCalMod.FAST_CALIBRATION_ORDER : CALIBRATION_ORDER;
+  }
   function solve(matrix, vector) {
     const a = matrix.map((row, i) => [...row, vector[i]]);
     for (let i = 0; i < a.length; i++) {
@@ -66,15 +87,26 @@
   // 보정 회귀에 넣을 시선 값(config.toml [calibration] gaze_input) → 서버 frame 필드.
   // normalized: UniGaze 출력 그대로(정규화 공간 각도, 예전 방식), camera: 카메라 기준으로 되돌린 각도,
   // plane: 얼굴 중심에서 나간 시선이 카메라 평면과 만나는 점(mm). 머리가 옮겨 가도 같은 화면 점이면 같은 값이다
-  const GAZE_INPUTS = {normalized: 'gaze', camera: 'gazeCamera', plane: 'gazePlane'};
-  function gazeInput() { return GAZE_INPUTS[SETTINGS.calibration.gaze_input] ? SETTINGS.calibration.gaze_input : 'normalized'; }
+  // eye_plane: 같은 교점을 눈 중심에서 쏜 값(gazeEyePlane, mm)
+  // pose: 3D 자세 모델 입력. 회귀에 쓰는 gaze는 eye_plane(없으면 plane, 그것도 없으면 normalized)이고
+  //   자세 모델은 정규화 시선·normRotation·눈 중심을 따로 쓴다(frame에 그대로 남아 있다)
+  const GAZE_INPUTS = {normalized: 'gaze', camera: 'gazeCamera', plane: 'gazePlane', eye_plane: 'gazeEyePlane', pose: 'gazeEyePlane'};
+  function gazeInput() { return Object.hasOwn(GAZE_INPUTS, SETTINGS.calibration.gaze_input) ? SETTINGS.calibration.gaze_input : 'normalized'; }
+  const validPair = value => Array.isArray(value) && value.length === 2 && value.every(Number.isFinite);
   // 프레임의 gaze를 고른 입력으로 바꾼다. 원래 값은 gazeNormalized에 남긴다.
-  // 고른 값이 없는 프레임(옛 서버, 교점 없음)은 시선이 없는 프레임으로 다룬다: 방식이 섞이면 보정이 틀어진다
+  // 고른 값이 없는 프레임(옛 서버, 교점 없음)은 시선이 없는 프레임으로 다룬다: 방식이 섞이면 보정이 틀어진다.
+  // 예외 pose: 자세 모델은 3D 정보가 있으면 쓰고 없으면 정규화 시선으로 되돌아가야 하므로, eye_plane → plane → 원래 gaze 순으로 고른다.
+  // 머리 자세·눈 필드(normRotation, eyeCenter, faceCenter, head*, openness, lidToIris, poseQuality, eyeQuality, smallEye, ear)는 항상 그대로 남는다
   function selectGaze(frame, kind = gazeInput()) {
-    if (!Array.isArray(frame?.gaze) || kind === 'normalized') return frame;
-    const value = frame[GAZE_INPUTS[kind]];
+    if (!Array.isArray(frame?.gaze) || !Object.hasOwn(GAZE_INPUTS, kind) || kind === 'normalized') return frame;
     const chosen = {...frame, gazeNormalized: frame.gaze};
-    if (Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)) chosen.gaze = value;
+    if (kind === 'pose') {
+      if (validPair(frame.gazeEyePlane)) chosen.gaze = frame.gazeEyePlane;
+      else if (validPair(frame.gazePlane)) chosen.gaze = frame.gazePlane;
+      return chosen;
+    }
+    const value = frame[GAZE_INPUTS[kind]];
+    if (validPair(value)) chosen.gaze = value;
     else delete chosen.gaze;
     return chosen;
   }
@@ -194,6 +226,14 @@
     const z = row.slice(1, 3);
     return model.coefficients.map((c, axis) => c.reduce((sum, v, k) => sum + v * row[k], 0) + (model.offset?.[axis] || 0)
       + (model.weights?.[axis].reduce((sum, w, i) => sum + w * bend(z, model.centers[i]), 0) || 0));
+  }
+  // 프레임 하나의 화면 비율 예측. 자세 모델('pose'·'fallback')은 정규화 회전·눈 중심까지 쓰는 predictPoseModel로,
+  // 그 밖의 옛 모델(kind 없음)은 frame.gaze 하나로 predict한다. 예측할 수 없으면 null
+  function predictFrame(model, frame) {
+    // 자세 모델인데 자세 모듈이 없으면(옛 탭에 일부 파일만 남은 경우) 옛 predict로 억지로 풀지 않고 예측 없음으로 둔다
+    if (model?.kind === 'pose' || model?.kind === 'fallback') return PoseMod ? PoseMod.predictPoseModel(model, frame) : null;
+    if (!model || !Array.isArray(frame?.gaze)) return null;
+    return predict(model, frame.gaze);
   }
   // ── 클릭 연속 보정 ──
   // 작은 요소를 클릭했다면 그 순간 그 요소 가운데쯤을 보고 있었다고 본다. 클릭 하나 → 보정 표본 {gaze, target(화면 비율)}.
@@ -395,6 +435,8 @@
     {name: 'One Euro', create: () => new OneEuroFilter()},
   ];
   const DEFAULT_FILTER = 5; // 응시 고정으로 시작
+  // 자세 적응 필터는 맨 끝에 붙인다: 앞 인덱스와 DEFAULT_FILTER가 그대로여야 한다
+  const POSE_FILTER_NAME = '자세 적응(Pose)';
   // 점들이 평균 위치에서 얼마나 흩어져 있는지(표준편차, px). 필터 전/후 떨림 비교에 쓴다
   function jitter(points) {
     if (points.length < 2) return 0;
@@ -559,6 +601,30 @@
   function distanceToRect(x, y, rect) {
     return Math.hypot(Math.max(rect[0] - x, 0, x - rect[0] - rect[2]), Math.max(rect[1] - y, 0, y - rect[1] - rect[3]));
   }
-  globalThis.GazeCore = {GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
-  if (typeof module !== 'undefined') module.exports = globalThis.GazeCore;
+  const core = {GAZE_INPUTS, gazeInput, selectGaze, calibrationOrder, predictFrame, POSE_FILTER_NAME, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
+  // 선택 모듈을 (다시) 연결한다. 맨 위 프레임에는 manifest content_scripts가 core.js를 먼저 넣고 worker.js가 나중에 모듈들을 주입하므로
+  // (core.js는 두 번째부터 위의 guard로 바로 끝난다) content.js가 시작할 때 이 함수를 불러 늦게 들어온 모듈을 붙인다
+  function refreshModules() {
+    PoseMod = loadHelper('./pose_model.js', 'GazePoseModel');
+    SmallEyeMod = loadHelper('./small_eye.js', 'GazeSmallEye');
+    FastCalMod = loadHelper('./fast_cal.js', 'GazeFastCal');
+    PoseFilterMod = loadHelper('./pose_filter.js', 'GazePoseFilter');
+    const optional = {
+      FAST_CALIBRATION_ORDER: FastCalMod?.FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS: FastCalMod?.FAST_CAL_DEFAULTS, PointCollector: FastCalMod?.PointCollector,
+      robustPointSummary: FastCalMod?.robustPointSummary, cancelLinearDrift: FastCalMod?.cancelLinearDrift, fastCalibrationProgress: FastCalMod?.fastCalibrationProgress,
+      fitPoseModel: PoseMod?.fitPoseModel, predictPoseModel: PoseMod?.predictPoseModel, refitPoseWithClicks: PoseMod?.refitPoseWithClicks,
+      poseSample: PoseMod?.poseSample, PoseStabilizer: PoseMod?.PoseStabilizer, PoseAdaptiveFilter: PoseFilterMod?.PoseAdaptiveFilter,
+      adaptiveEyeRange: SmallEyeMod?.adaptiveEyeRange, DebouncedEyeWarning: SmallEyeMod?.DebouncedEyeWarning,
+      frameConfidence: SmallEyeMod?.frameConfidence, compensateSmallEyePitch: SmallEyeMod?.compensateSmallEyePitch,
+    };
+    for (const [name, value] of Object.entries(optional)) { if (value !== undefined) core[name] = value; }
+    if (PoseFilterMod?.PoseAdaptiveFilter && !FILTERS.some(choice => choice.name === POSE_FILTER_NAME)) {
+      FILTERS.push({name: POSE_FILTER_NAME, create: () => new PoseFilterMod.PoseAdaptiveFilter()});
+    }
+    return core;
+  }
+  core.refreshModules = refreshModules;
+  refreshModules();
+  globalThis.GazeCore = core;
+  if (typeof module !== 'undefined') module.exports = core;
 })();

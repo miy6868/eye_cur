@@ -13,8 +13,10 @@ import onnxruntime as ort
 ROOT = Path(__file__).resolve().parents[1]
 from backend.camera import LatestCamera
 from backend.config import CONFIG
+from backend.eye_preprocess import eye_quality_metrics
 from backend.gaze_geometry import gaze_inputs
-from backend.intrinsics import Undistorter, load_intrinsics
+from backend.head_pose import HeadPoseEstimator, solve_head_pose
+from backend.intrinsics import Undistorter, estimate_camera_matrix, load_intrinsics
 from backend.gestures import EyeState, MouthState, mouth_ratio
 
 # UniGaze는 ImageNet 사진의 채널별 평균·표준편차(RGB 순서)로 정규화한 얼굴로 학습했다
@@ -67,55 +69,15 @@ FACE_3D = np.array([
 FACE_IDS = [33, 133, 362, 263, 98, 327]
 
 
-def face_warp(points, camera, distortion):
-    image_points = points[FACE_IDS].astype(np.float64)
-    ok, rvec, tvec = cv2.solvePnP(FACE_3D, image_points, camera, distortion,
-                                flags=cv2.SOLVEPNP_EPNP)
-    if not ok:
-        raise ValueError("Face pose unavailable")
-    ok, rvec, tvec = cv2.solvePnP(FACE_3D, image_points, camera, distortion,
-                                rvec, tvec, True, flags=cv2.SOLVEPNP_ITERATIVE)
-    if not ok:
-        raise ValueError("Face pose unavailable")
-    projected, _ = cv2.projectPoints(FACE_3D, rvec, tvec, camera, distortion)
-    error = np.sqrt(np.mean(np.sum((projected.reshape(-1, 2) - image_points) ** 2, axis=1)))
-    eye_span = np.linalg.norm(image_points[0] - image_points[3])
-    if eye_span < 30 or error > eye_span * 0.08:
-        raise ValueError("Face landmarks do not fit the normalization template")
-    rotation, _ = cv2.Rodrigues(rvec)
-    face_camera = (rotation @ FACE_3D.T + tvec).T
-    center = (face_camera[:4].mean(axis=0) + face_camera[4:].mean(axis=0)) / 2
-    distance = np.linalg.norm(center)
-    if not ok or distance < 100 or center[2] <= 0:
-        raise ValueError("Invalid face pose")
-    forward = center / distance
-    down = np.cross(forward, rotation[:, 0])
-    down /= max(np.linalg.norm(down), 1e-8)
-    right = np.cross(down, forward)
-    right /= max(np.linalg.norm(right), 1e-8)
-    transform = np.stack([right, down, forward])
-    scale = np.diag([1.0, 1.0, 600.0 / distance])
-    normalized_camera = np.array([[960, 0, 112], [0, 960, 112], [0, 0, 1.]])
-    warp = normalized_camera @ scale @ transform @ np.linalg.inv(camera)
-    # 정규화가 지우는 머리 정보: 고개 기울기(두 눈을 잇는 선의 각도)와 카메라까지 거리.
-    # 시선 각도는 이 둘이 바뀌면 같은 화면 점을 봐도 달라지므로 따로 내보내 측정한다
-    # 부호: 사용자 기준 오른쪽으로 고개를 기울이면 -
-    head_x = rotation[:, 0]
-    # 얼굴이 향하는 방향(얼굴 모델의 z축 반대). 끄덕임(pitch, + = 아래로 숙임)과 좌우 돌림(yaw)을 구한다
-    face_dir = -rotation[:, 2]
-    head = {"headRoll": round(float(np.degrees(np.arctan2(head_x[1], head_x[0]))), 1),
-            "headDistance": round(float(distance)),
-            "headPitch": round(float(np.degrees(np.arctan2(face_dir[1], -face_dir[2]))), 1),
-            "headYaw": round(float(np.degrees(np.arctan2(face_dir[0], -face_dir[2]))), 1),
-            # 시선을 카메라 기준으로 되돌릴 때 쓰는 정규화 회전(행 = right, down, forward)과 얼굴 중심(카메라 기준 mm).
-            # 보정 기록에도 남아서, 나중에 같은 기록으로 시선 입력 방식(정규화/카메라/평면)을 비교할 수 있다
-            "normRotation": [round(float(v), 5) for v in transform.reshape(-1)],
-            "faceCenter": [round(float(v), 1) for v in center]}
-    return warp, head
+def face_warp(points, camera, distortion, estimator=None, stamp_ms=None):
+    """얼굴 점 → (정규화 warp 행렬, 머리 정보). 실제 풀이는 backend/head_pose.py가 한다.
+    estimator가 없으면 프레임 간 상태(필터·개인 얼굴 비율) 없이 그 프레임만으로 푼다(테스트·단발 호출).
+    머리 정보: headRoll/Pitch/Yaw/Distance, normRotation, faceCenter + 눈 중심(eyeCenter 등)·자세 품질(poseQuality)·faceAngle"""
+    return solve_head_pose(points, camera, distortion, estimator=estimator, stamp_ms=stamp_ms)
 
 
-def normalize_face(frame, points, camera, distortion):
-    warp, head = face_warp(points, camera, distortion)
+def normalize_face(frame, points, camera, distortion, estimator=None, stamp_ms=None):
+    warp, head = face_warp(points, camera, distortion, estimator, stamp_ms)
     return cv2.warpPerspective(frame, warp, (224, 224)), head
 
 
@@ -140,6 +102,13 @@ def eye_ratio(points, ids):
     width = np.linalg.norm(p[0] - p[3])
     return float((np.linalg.norm(p[1] - p[5]) + np.linalg.norm(p[2] - p[4]))
                  / max(2 * width, 1e-6))
+
+
+# 테스트가 eye_ratio·normalize_face를 바꿔치기했는지 알아보려고 원래 함수를 기억해 둔다
+_DEFAULT_EYE_RATIO = eye_ratio
+_DEFAULT_NORMALIZE_FACE = normalize_face
+LEFT_EYE_IDS = [33, 160, 158, 133, 153, 144]
+RIGHT_EYE_IDS = [362, 385, 387, 263, 373, 380]
 
 
 class Rate:
@@ -201,7 +170,7 @@ class Tracker:
             # 여러 얼굴을 찾아 FaceLock이 사용자 얼굴을 고른다. 1개만 찾으면 MediaPipe가 먼저 찾은 뒷사람이 잡힐 수 있다
             max_num_faces=max(1, CONFIG["face"]["max_faces"]), refine_landmarks=True,
             min_detection_confidence=0.6, min_tracking_confidence=0.6)
-        self.eyes = EyeState()
+        self.eyes = EyeState(small_eye_ear=CONFIG.get("eyes", {}).get("small_eye_ear", 0.19))
         self.mouth = MouthState()
         self.faces = FaceLock(CONFIG["face"])
         self.camera_rate, self.gaze_rate = Rate(), Rate()
@@ -209,6 +178,13 @@ class Tracker:
         self.gaze_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gaze-inference")
         self.gaze_future = None
         self.gaze_blocked_until = 0
+        # 머리 자세 필터·개인 얼굴 비율은 사용자 한 명의 연속 추적에 묶인다(얼굴 잃음 = 필터만, 사람 바뀜 = 전부 초기화)
+        self.pose_estimator = HeadPoseEstimator()
+        self.gaze_head = {}
+        # 직전 프레임의 머리 각도(도)·시선 위아래 각도(rad): 눈 판정의 yaw 보정·아래 볼 때 문턱 완화에 쓴다
+        self.last_head_yaw = 0.0
+        self.last_head_pitch = 0.0
+        self.last_gaze_pitch = 0.0
         # 잰 카메라 파라미터(scripts/calibrate_camera.py). 비었으면 None이고 추정값을 쓴다
         intrinsics = load_intrinsics(CONFIG["camera_intrinsics"])
         self.undistorter = Undistorter(intrinsics) if intrinsics else None
@@ -231,11 +207,28 @@ class Tracker:
         payload["intrinsics"] = "measured" if self.undistorter and self.undistorter.camera is not None else "estimated"
         return payload
 
+    def _reset_head_history(self):
+        self.last_head_yaw = 0.0
+        self.last_head_pitch = 0.0
+        self.last_gaze_pitch = 0.0
+
+    def _eye_metrics(self, points):
+        """눈 품질 지표. 계산이 어떤 이유로든 실패해도 프레임 처리는 멈추지 않는다."""
+        try:
+            return eye_quality_metrics(points, head_yaw_deg=self.last_head_yaw, head_pitch_deg=self.last_head_pitch)
+        except Exception:
+            return {"earPairs": [0.0, 0.0], "lidToIris": None, "eyeWeights": [1.0, 1.0],
+                    "eyeQuality": 0.0, "iris3dOffset": None}
+
     def _read(self):
         ok, frame, stamp = self.cap.read()
         if not ok:
             self.eyes.lost()
             self.mouth.lost()
+            # 잠깐 놓친 것이라 필터만 비우고 배운 얼굴 비율은 둔다
+            self.pose_estimator.reset_tracking()
+            # 놓친 사이의 오래된 머리 각도·시선 각도를 돌아온 얼굴에 적용하지 않는다
+            self._reset_head_history()
             self.gaze_blocked_until = stamp + 250
             return {"type": "frame", "valid": False, "time": stamp, "mouthOpen": False, "mar": None,
                     "error": "카메라 프레임을 읽지 못했습니다."}
@@ -247,30 +240,56 @@ class Tracker:
             # 크기마다 한 번 만든 표로 렌즈 왜곡을 편다. 펴고 나면 왜곡 계수는 0으로 본다(아래 normalize_face)
             frame, camera = self.undistorter.apply(frame)
         if camera is None:
-            # Approximation for a fixed-head MVP; never claimed as camera calibration.
-            focal = float(max(width, height))
-            camera = np.array([[focal, 0, width / 2], [0, focal, height / 2], [0, 0, 1.]])
+            # 재지 않은 카메라: 영상 긴 변의 0.82배 초점거리로 추정한다(카메라를 잰 것이 아니다)
+            camera = estimate_camera_matrix(width, height)
         result = self.mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         faces = [np.array([[p.x * width, p.y * height] for p in face.landmark])
                  for face in result.multi_face_landmarks or []]
         chosen, changed = self.faces.choose(faces, stamp) if faces else (None, False)
         if chosen is None or changed:
             # 얼굴을 잃었거나 다른 사람으로 바뀌면 이전 사람의 입·눈 상태와 직후 시선을 이어 쓰지 않는다
-            self.eyes.lost()
+            # 다른 사람이면 눈 기준선까지 버린다(작은 눈의 다음 사용자가 이전 사람 기준에 갇히지 않게). 잠깐 놓침은 기준선을 둔다
+            if changed:
+                self.eyes.reset()
+            else:
+                self.eyes.lost()
             self.mouth.lost()
             self.gaze_blocked_until = stamp + 250
+            # 얼굴 잃음·사람 바뀜 모두 직전 머리 각도·시선 각도(yaw/pitch 보정에 쓰임)를 이어 쓰지 않는다
+            self._reset_head_history()
+            if changed:
+                # 다른 사람: 이전 사람의 얼굴 비율·필터를 모두 잊는다
+                self.pose_estimator.reset()
+            else:
+                # 잠깐 놓침: 필터만 비운다
+                self.pose_estimator.reset_tracking()
         if chosen is None:
             return {"type": "frame", "valid": False, "time": stamp, "mouthOpen": False, "mar": None}
         points = faces[chosen]
-        ratios = [eye_ratio(points, [33, 160, 158, 133, 153, 144]),
-                  eye_ratio(points, [362, 385, 387, 263, 373, 380])]
-        eyes = self.eyes.update(ratios)
+        eyes_config = CONFIG.get("eyes", {})
+        raw_ratios = [eye_ratio(points, LEFT_EYE_IDS), eye_ratio(points, RIGHT_EYE_IDS)]
+        eq = self._eye_metrics(points)
+        ratios = raw_ratios
+        compensate = bool(eyes_config.get("yaw_compensation", True))
+        # yaw 보정 다중점 EAR은 실제 얼굴 점이 있을 때만 쓴다(점이 퇴화했거나 eye_ratio를 바꿔치기한 테스트는 원래 값)
+        if compensate and eye_ratio is _DEFAULT_EYE_RATIO and all(v > 0 for v in eq["earPairs"]):
+            ratios = [float(v) for v in eq["earPairs"]]
+        eyes = self.eyes.update(ratios, head_yaw=self.last_head_yaw, gaze_pitch=self.last_gaze_pitch,
+                                lid_to_iris=eq["lidToIris"], eye_weights=eq["eyeWeights"] if compensate else None,
+                                click_mode=CONFIG.get("click", {}).get("mode", "mouth"))
         # 입 상태는 눈 상태 때문에 아래에서 일찍 return해도 항상 payload에 들어간다
         mouth = self.mouth.update(mouth_ratio(points))
         payload = {"type": "frame", "valid": True, "time": stamp, **eyes, **mouth,
-                   "ear": round(float(np.mean(ratios)), 3)}
+                   "ear": round(float(np.mean(ratios)), 3), "eyeQuality": eq["eyeQuality"]}
+        if eq["lidToIris"] is not None:
+            payload["lidToIris"] = eq["lidToIris"]
+        if eq["iris3dOffset"] is not None:
+            payload["iris3dOffset"] = eq["iris3dOffset"]
         if eyes["closing"] or not eyes["eyesReady"]:
-            self.gaze_blocked_until = stamp + 250
+            # 깜빡임이 끝나면 빨리 시선을 다시 쓴다(기본 110ms)
+            unblock_ms = int(eyes_config.get("gaze_unblock_ms", 110))
+            # 얼굴 잃음·사람 바뀜으로 이미 걸린 더 긴 차단(250ms)을 110ms로 줄이지 않는다
+            self.gaze_blocked_until = max(self.gaze_blocked_until, stamp + unblock_ms)
             return payload
         # Eye landmarks keep flowing while the CPU model works on another thread.
         if self.gaze_future and self.gaze_future.done():
@@ -278,6 +297,7 @@ class Tracker:
                 gaze, gaze_stamp, duration = self.gaze_future.result()
                 age = round(time.monotonic() * 1000) - gaze_stamp
                 if gaze_stamp >= self.gaze_blocked_until and age <= 500:
+                    self.last_gaze_pitch = float(gaze[1])
                     payload.update(gaze=gaze, gazeTime=gaze_stamp, captureAgeMs=age, inferenceMs=duration,
                                    **self.gaze_head, **gaze_inputs(gaze, self.gaze_head))
             except Exception:
@@ -286,7 +306,12 @@ class Tracker:
         if self.gaze_future or stamp < self.gaze_blocked_until:
             return payload
         try:
-            face, self.gaze_head = normalize_face(frame, points, camera, np.zeros(5))
+            if normalize_face is _DEFAULT_NORMALIZE_FACE:
+                face, self.gaze_head = normalize_face(frame, points, camera, np.zeros(5), self.pose_estimator, stamp)
+            else:
+                face, self.gaze_head = normalize_face(frame, points, camera, np.zeros(5))
+            self.last_head_yaw = float(self.gaze_head.get("headYaw", 0.0))
+            self.last_head_pitch = float(self.gaze_head.get("headPitch", 0.0))
             # 홍채 점(468~477)은 refine_landmarks=True일 때만 있다
             if len(points) >= 478:
                 self.gaze_head["iris"] = iris_offset(points)

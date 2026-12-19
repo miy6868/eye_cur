@@ -5,7 +5,11 @@
   const CLICK_DRIFT = false;
   // 시연 게임용: 로컬 서버의 /demo 페이지에만 시선 좌표를 넘긴다(다른 사이트는 사용자의 시선 위치를 못 본다)
   const DEMO_PAGE = ['127.0.0.1', 'localhost'].includes(location.hostname) && location.port === '8765' && location.pathname.startsWith('/demo');
-  const {gazeInput, selectGaze, clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+  // 맨 위 프레임에는 manifest가 core.js를 먼저 넣고 worker.js가 자세·빠른 보정 모듈을 나중에 넣는다: 늦게 들어온 모듈을 GazeCore에 붙인다
+  globalThis.GazeCore.refreshModules?.();
+  const {gazeInput, selectGaze, calibrationOrder, predictFrame, POSE_FILTER_NAME, PointCollector, robustPointSummary, cancelLinearDrift, fastCalibrationProgress, FAST_CAL_DEFAULTS,
+    fitPoseModel, refitPoseWithClicks, poseSample, PoseStabilizer, adaptiveEyeRange, DebouncedEyeWarning, frameConfidence,
+    clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
@@ -20,11 +24,27 @@
     nearest = selectors[selectMethod].create();
   }
   useSelector(SETTINGS.select.method);
+  let selectorTouched = false; // 사용자가 B 키로 직접 골랐으면 늦게 온 서버 설정(settings)이 덮어쓰지 않는다
   let selectSwitches = 0, lastSelectedId = null; // 클릭 사이에 선택이 몇 번 바뀌었는지(클릭 기록용: 적을수록 덜 튄다)
   // F 키로 순환하는 떨림 제거 필터(목록과 설명은 core.js FILTERS)
   const filterChoices = FILTERS;
   let filterIndex = DEFAULT_FILTER;
   let filter = filterChoices[filterIndex].create();
+  let filterTouched = false; // 사용자가 F 키로 직접 골랐으면 새로 시작해도 그대로 둔다
+  // 기본 필터: 자세 모델(gaze_input = "pose")이면 머리 자세·신뢰도를 보는 자세 적응 필터, 아니면 응시 고정(DEFAULT_FILTER)
+  // 필터가 실제로 바뀐 경우에만 새로 만든다(같은 필터를 다시 만들면 쌓아 둔 상태가 날아간다). 바꿨으면 true
+  function useDefaultFilter() {
+    if (filterTouched) return false;
+    const pose = filterChoices.findIndex(choice => choice.name === POSE_FILTER_NAME);
+    const next = gazeInput() === 'pose' && pose >= 0 ? pose : DEFAULT_FILTER;
+    if (next === filterIndex) return false;
+    filterIndex = next;
+    filter = filterChoices[filterIndex].create();
+    return true;
+  }
+  // 자세가 한 프레임만 튄 것을 붙잡는 안정기와 작은 눈에서 경고가 깜빡이지 않게 하는 디바운서(없는 모듈이면 null)
+  const poseStabilizer = PoseStabilizer ? new PoseStabilizer() : null;
+  const eyeWarning = DebouncedEyeWarning ? new DebouncedEyeWarning() : null;
   let trail = []; // 최근 3초의 {raw, filtered, time}: 떨림 계산과 그래프용
   let lockGaze = null; // 클릭 대상이 고정되는 순간의 예측 위치(px): 클릭이 끝나면 드리프트 보정에 쓴다
   let lockInput = null; // 같은 순간의 시선 입력(중앙값)과 세 입력·얼굴 위치: 클릭 연속 보정과 클릭 기록에 쓴다
@@ -36,11 +56,29 @@
   // 보정을 켜면 첫 점이 (서버·모델 준비와 상관없이) 바로 한 번 작아지며 눈길을 끌고, 그 뒤 CAL.lead_ms 더 기다렸다가 첫 점 시계를 시작한다
   // 저장된 보정이 어떤 시선 모델·방식으로 만들어졌는지 표시: 둘 중 하나라도 바뀌면 예전 보정은 이어 쓰지 않고 다시 보정한다
   // (GazeTR과 UniGaze는 같은 곳을 봐도 출력 각도가 달라서, 예전 보정 계수를 그대로 쓰면 엉뚱한 곳을 가리킨다)
-  const CALIBRATION_METHOD = 'unigaze-points9-720p'; // 카메라 크기가 바뀌면 초점거리 추정이 달라져 예전 보정을 버린다
+  // 'unigaze-pose-fast-v2': 자세 모델·빠른 보정(점 10개)을 넣으면서 올렸다. 예전 보정은 모델 모양이 달라 버리고 다시 보정한다
+  const CALIBRATION_METHOD = 'unigaze-pose-fast-v2';
   // 시선 입력 방식(config.toml [calibration] gaze_input)도 보정 방식에 넣는다: 정규화 각도로 맞춘 계수를 평면 교점에 쓰면 엉뚱한 곳을 가리킨다
   const calibrationMethod = () => `${CALIBRATION_METHOD}-${gazeInput()}`;
+  // 빠른 보정: 점 10개를 시선이 안정되면 바로 넘어가며 본다(core.js calibrationOrder, fast_cal.js PointCollector).
+  // 시간은 fast_cal.js 기본값을 쓰고, 빠른 보정 전용 키(bottom_settle_ms 등)만 서버 설정을 따른다:
+  // settle_ms·collect_ms 같은 공통 이름은 config.toml에서 18단계용 값(0.8초·0.6초)이라 그대로 쓰면 빠른 보정이 느려진다
+  // 서버 설정(config.toml)이 아직 안 왔으면(콜드 스타트 직후 약 20ms) core.js 기본값은 18단계용이라 쓰지 않고 fast_cal.js 기본값을 쓴다.
+  // 서버 설정이 온 뒤에는 [calibration]의 모든 시간 키를 그대로 따른다(config.toml이 빠른 보정 값을 쓰는 것이 기본이라 사용자가 고친 값이 반영된다)
+  const FAST_TIMING_KEYS = ['lead_ms', 'settle_ms', 'bottom_settle_ms', 'collect_ms', 'min_collect_ms', 'min_records', 'lock_records', 'timeout_ms', 'lock_mad_rad', 'lock_mad_mm'];
+  const fastTiming = () => hasServerSettings
+    ? {...FAST_CAL_DEFAULTS, ...Object.fromEntries(FAST_TIMING_KEYS.filter(key => Number.isFinite(CAL[key])).map(key => [key, CAL[key]]))}
+    : {...FAST_CAL_DEFAULTS, bottom_settle_ms: CAL.bottom_settle_ms, min_collect_ms: CAL.min_collect_ms,
+      lock_records: CAL.lock_records, lock_mad_rad: CAL.lock_mad_rad, lock_mad_mm: CAL.lock_mad_mm};
+  const useFastCalibration = () => CAL.mode === 'fast' && !!PointCollector && !!FAST_CAL_DEFAULTS && calibrationOrder() !== CALIBRATION_ORDER;
+  // 안정 판정 단위: 각도(rad)를 쓰는 입력이면 'rad', 평면 점(mm)을 쓰면 'plane'
+  const collectorKind = () => ['normalized', 'camera'].includes(gazeInput()) ? 'rad' : 'plane';
+  const calibrationTiming = () => calibration?.fast ? fastTiming() : CAL;
   let currentContext;
   let running = false, host, shadow, model, calibration, smooth, clicker;
+  // 콜드 스타트: 워커는 서버 인증이 끝나기 전(약 20ms)에 settings 없이 start를 보낼 수 있다. 그때 보정을 성급히 버리지 않으려고 판단을 미룬다
+  let hasServerSettings = false; // 서버가 config.toml 값(settings)을 이미 보냈는가
+  let pendingCalibration = null; // settings 없이 start로 받아 아직 검증이 끝나지 않은 저장 보정
   let selected = null;
   let lastFrame = 0, timer, layout, lastStatus = '';
   const pageRate = new RateMeter(), perf = {};
@@ -78,6 +116,7 @@
   }
   function invalidate() {
     selected = null; resetFilter(); lockGaze = null; lockInput = null;
+    poseStabilizer?.reset(); eyeWarning?.reset();
     clicker?.reset();
     nearest.reset(); // 스크롤·탭 이동 뒤에는 머무름을 처음부터 다시 잰다
     if (shadow) { shadow.querySelector('#target').hidden = true; shadow.querySelector('#timer').hidden = true; }
@@ -100,21 +139,43 @@
   function stop(message) { end(message); send({type: 'stop', reason: message}); }
   // 화면 위 실제 크기로 적는다(사이트마다 다른 페이지 확대에 흔들리지 않게). 비교는 core.js sameLayout
   function geometry() { return [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio), screenX, screenY, visualViewport?.scale || 1].join(','); }
+  // 보정 화면 안내 글: 빠른 보정이면 10점 안내, 아니면 18단계 안내
+  const guideHtml = fast => fast ? '고개를 편하게 두세요 · 초록 점을 바라보세요 · 약 10~12초<br>회색 점선 원은 다음 점 자리입니다 · 시선이 안정되면 바로 넘어갑니다'
+    : '머리를 고정하고 초록 점을 바라보세요. 점이 작아지면 가운데를 봅니다.<br>회색 점선 원은 다음 점 자리입니다 · 9개 점을 앞으로 한 번, 거꾸로 한 번 · 약 27초';
+  // step: 몇 번째 단계인지(빠른 보정 0~9, 18단계 0~17), order: 단계마다 볼 점 번호, records: 지금 점에서 모은 기록, log: 서버에 남길 모든 기록,
+  // steps: 단계마다 이상치를 거른 요약(robustPointSummary), collector: 빠른 보정에서 지금 점의 PointCollector
+  function newCalibration() {
+    const fast = useFastCalibration();
+    return {shownAt: null, createdAt: performance.now(), step: 0, records: [], log: [], fast, order: fast ? calibrationOrder() : CALIBRATION_ORDER,
+      steps: [], collector: null, points: CALIBRATION_POINTS.map(target => ({target, medians: []}))};
+  }
+  // 저장된 보정을 지금 설정(방식)으로 이어 써도 되는지: 방식이 같을 때만. 클릭 보정을 껐으면 예전에 저장된 오프셋도 쓰지 않는다
+  function usableSavedModel(saved) {
+    const usable = saved?.model?.method === calibrationMethod();
+    if (usable && !CLICK_DRIFT) delete saved.model.offset;
+    return usable;
+  }
   function start(message = {}) {
+    // 서버 설정은 한 번 받으면 계속 유효하다(창 배치가 바뀌어 settings 없이 다시 시작해도 config.toml 값을 그대로 쓴다)
+    hasServerSettings = !!message.settings || hasServerSettings; pendingCalibration = null; selectorTouched = false;
     if (message.settings) { configure(message.settings); useSelector(SETTINGS.select.method); }
-    end(); currentContext = message.context; running = true; model = null; resetFilter(); clicker = usesMouth() ? new MouthClick() : new Blink();
+    end(); currentContext = message.context; running = true; model = null; useDefaultFilter(); resetFilter(); clicker = usesMouth() ? new MouthClick() : new Blink();
+    poseStabilizer?.reset(); eyeWarning?.reset();
     ids = new WeakMap(); idNumber = 0; lastStatus = ''; lastFrame = performance.now();
     layout = geometry();
     const saved = message.calibration;
     // 같은 창 배치에서 지금 방식으로 만든 보정만 이어서 쓴다. 평활(smoothing)은 비교하지 않는다:
     // 확장을 새로고침하기 전부터 열린 탭에는 옛 core.js가 남아 값이 달라서 탭을 오갈 때마다 보정을 다시 했다. 바꾼 평활은 다음 보정부터 쓴다
-    if (sameLayout(saved?.layout, layout) && saved.model?.method === calibrationMethod()) model = saved.model;
-    else if (saved) send({type: 'calibrationInvalid'});
-    // 클릭 보정을 껐으면 예전에 저장된 오프셋도 쓰지 않는다
-    if (model && !CLICK_DRIFT) delete model.offset;
-    // step: 몇 번째 점인지(0~17), records: 지금 점에서 모은 기록, log: 서버에 남길 모든 기록
-    calibration = model ? null : {shownAt: null, createdAt: performance.now(), step: 0, records: [], log: [],
-      points: CALIBRATION_POINTS.map(target => ({target, medians: []}))};
+    if (saved && !sameLayout(saved.layout, layout)) send({type: 'calibrationInvalid'});
+    else if (saved && !hasServerSettings) {
+      // 서버 설정이 아직 없어 gaze_input이 기본값(plane)이다: 방식이 달라 보여도 저장 보정을 지우지 않고 settings가 올 때(receive) 다시 판단한다
+      pendingCalibration = saved;
+      if (usableSavedModel(saved)) model = saved.model;
+    } else if (saved) {
+      if (usableSavedModel(saved)) model = saved.model;
+      else send({type: 'calibrationInvalid'});
+    }
+    calibration = model ? null : newCalibration();
     host = document.createElement('div');
     host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
     shadow = host.attachShadow({mode: 'closed'});
@@ -128,6 +189,10 @@
       #use{background:#21dba0;color:#071b2a}
       #next{position:fixed;width:46px;height:46px;border:3px dashed #9ca3af;border-radius:50%;transform:translate(-50%,-50%)}
       #dot{position:fixed;width:22px;height:22px;border:6px solid #21dba0;border-radius:50%;background:#111827;transform:translate(-50%,-50%)}
+      /* 빠른 보정: 시선을 모으는 중이면 또렷한 빛, 시선이 안정되어 잠기려는 순간에는 초록 맥박이 한 번 퍼진다 */
+      #dot.collecting{box-shadow:0 0 0 4px #21dba033,0 0 10px 2px #21dba099}
+      #dot.locked{box-shadow:0 0 0 5px #21dba066,0 0 16px 4px #21dba0cc;animation:lockPulse .4s ease-out}
+      @keyframes lockPulse{from{box-shadow:0 0 0 0 #21dba0cc,0 0 16px 4px #21dba0cc}to{box-shadow:0 0 0 16px #21dba000,0 0 16px 4px #21dba0cc}}
       /* 보정 진행바: 안내(30%) 아래, 점 줄(10·50·90%)과 겹치지 않는 자리 */
       #progress{position:fixed;top:38%;left:50%;transform:translateX(-50%);width:min(480px,60vw);height:8px;border-radius:4px;background:#d1d5db;overflow:hidden}
       #progress>div{height:100%;width:0;background:#21dba0}
@@ -185,7 +250,7 @@
       #overlay .on{background:#176cff}
       .empty{border-radius:2vh;background:#ffffff08}
       </style>
-      <div id="veil"><div id="guide">머리를 고정하고 초록 점을 바라보세요. 점이 작아지면 가운데를 봅니다.<br>회색 점선 원은 다음 점 자리입니다 · 9개 점을 앞으로 한 번, 거꾸로 한 번 · 약 27초</div><div id="progress"><div></div></div><div id="next"></div><div id="dot"></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
+      <div id="veil"><div id="guide">${guideHtml(calibration?.fast)}</div><div id="progress"><div></div></div><div id="next"></div><div id="dot"></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
       <div id="overlay" hidden></div>
       <div id="raw" hidden></div><div id="cursor" hidden></div><div id="target" hidden></div><div id="timer" hidden><div id="ring"></div><div id="timerLabel"></div></div>
       <div id="panel"><span id="eyes">눈 상태 준비 중</span><span id="mouth"></span><span id="quality"></span><span id="drift"></span><span id="filter"></span><span id="jitter"></span><span id="head"></span><span id="perf"></span><span id="status"></span><span id="eyesize"></span><canvas id="graph" width="200" height="50"></canvas></div>`;
@@ -210,56 +275,82 @@
   // 보정 점 하나를 보여 준다. now가 null이면 첫 시선 결과가 올 때 시간을 재기 시작한다
   // 크게 나타나 작아지는 점이 눈을 끌어당긴다. 작아지는 시간이 눈이 옮겨 가는 시간(CAL.settle_ms)이다
   function shrinkDot() {
-    shadow.querySelector('#dot').animate([{transform: 'translate(-50%,-50%) scale(3)'}, {transform: 'translate(-50%,-50%) scale(1)'}], CAL.settle_ms);
+    shadow.querySelector('#dot').animate([{transform: 'translate(-50%,-50%) scale(3)'}, {transform: 'translate(-50%,-50%) scale(1)'}], calibrationTiming().settle_ms);
   }
   function showPoint(now) {
     calibration.shownAt = now;
     calibration.records = [];
-    const [x, y] = CALIBRATION_POINTS[CALIBRATION_ORDER[calibration.step]];
+    const [x, y] = CALIBRATION_POINTS[calibration.order[calibration.step]];
     const dot = shadow.querySelector('#dot');
     dot.style.left = `${x * 100}vw`; dot.style.top = `${y * 100}vh`;
+    dot.classList.remove('collecting', 'locked');
+    if (calibration.fast) {
+      // 점마다 새 수집기: 눈이 따라붙기 전 기록은 버리고, 최근 기록이 안정되면 바로 잠근다. records는 수집기의 배열을 그대로 쓴다
+      calibration.collector = new PointCollector([x, y], fastTiming(), {kind: collectorKind()});
+      calibration.records = calibration.collector.records;
+    }
     shrinkDot();
     // 다음 점 자리를 회색 점선 원으로 미리 보여 준다: 처음 쓰는 사용자도 점이 어디로 갈지 안다
     // 같은 점을 한 번 더 볼 때(바퀴가 바뀔 때)는 원이 지금 점을 둘러싸서 "그대로 보라"는 뜻이 된다
-    const next = CALIBRATION_ORDER[calibration.step + 1];
+    const next = calibration.order[calibration.step + 1];
     const ring = shadow.querySelector('#next');
     ring.hidden = next === undefined; // 마지막 점에서는 다음이 없다
     if (next === undefined) return;
     ring.style.left = `${CALIBRATION_POINTS[next][0] * 100}vw`; ring.style.top = `${CALIBRATION_POINTS[next][1] * 100}vh`;
   }
   function calibrate(frame, now) {
+    const timing = calibrationTiming(), order = calibration.order;
     if (calibration.shownAt === null) {
       // 카메라가 늦게 켜져도 첫 점 시간이 먼저 흐르지 않도록 첫 시선 결과에서 시계를 시작한다
       if (!Array.isArray(frame.gaze)) return;
-      if (now < calibration.createdAt + CAL.settle_ms + CAL.lead_ms) { status('곧 보정을 시작합니다 · 초록 점을 바라보세요'); return; }
+      if (now < calibration.createdAt + timing.settle_ms + timing.lead_ms) { status('곧 보정을 시작합니다 · 초록 점을 바라보세요'); return; }
       calibration.shownAt = now;
       shrinkDot(); // 진짜 시작: 켤 때 한 번 줄어든 첫 점이 여기서 한 번 더 줄어들며 '이제 본다'를 알린다
     }
     // record.time은 점이 나타난 뒤 촬영까지 걸린 시간. 눈이 아직 옮겨 가는 중인 앞부분은 버린다
     const record = gazeRecord(frame, now, calibration.shownAt);
-    if (record && record.time >= CAL.settle_ms) {
+    const collector = calibration.collector;
+    if (record && record.time >= (calibration.fast ? collector.minSettle : CAL.settle_ms)) {
       annotate(record, frame);
-      calibration.records.push(record);
+      if (calibration.fast) collector.add(record); else calibration.records.push(record);
     }
-    status(`시선 보정 중 · ${calibration.step + 1}/${CALIBRATION_ORDER.length} · 점이 작아지면 가운데를 바라보세요`);
     const elapsed = now - calibration.shownAt;
-    shadow.querySelector('#progress>div').style.width = `${calibrationProgress(calibration.step, elapsed).fraction * 100}%`;
-    // 눈을 감아 표본이 min_records보다 적으면 조금 더 기다리고, timeout_ms가 지나면 그래도 다음 점으로
-    const enough = elapsed >= CAL.settle_ms + CAL.collect_ms && calibration.records.length >= CAL.min_records;
-    if (!enough && elapsed < CAL.timeout_ms) return;
+    const bar = shadow.querySelector('#progress>div');
+    if (calibration.fast) {
+      const state = collector.status(elapsed);
+      const progress = fastCalibrationProgress(calibration.step, elapsed, order.length, timing);
+      bar.style.width = `${progress.fraction * 100}%`;
+      // 시선을 모으는 중이면 빛, 시선이 안정되면(0.7 넘게) 초록 맥박
+      const dot = shadow.querySelector('#dot');
+      dot.classList.toggle('collecting', state.phase !== 'settling' && state.count > 0);
+      dot.classList.toggle('locked', state.phase !== 'settling' && state.stability > .7);
+      status(`시선 보정 중 · ${calibration.step + 1}/${order.length} · 남은 약 ${Math.max(1, Math.ceil(progress.remainingMs / 1000))}초 · 초록 점을 바라보세요`);
+      if (!state.done) return;
+    } else {
+      status(`시선 보정 중 · ${calibration.step + 1}/${order.length} · 점이 작아지면 가운데를 바라보세요`);
+      bar.style.width = `${calibrationProgress(calibration.step, elapsed, order.length).fraction * 100}%`;
+      // 눈을 감아 표본이 min_records보다 적으면 조금 더 기다리고, timeout_ms가 지나면 그래도 다음 점으로
+      const enough = elapsed >= CAL.settle_ms + CAL.collect_ms && calibration.records.length >= CAL.min_records;
+      if (!enough && elapsed < CAL.timeout_ms) return;
+    }
     finishPoint();
-    if (calibration.step < CALIBRATION_ORDER.length) { showPoint(now); return; }
+    if (calibration.step < order.length) { showPoint(now); return; }
     learn();
   }
   // 지금 점의 기록을 중앙값 하나로 줄여 그 점에 더하고 다음 점으로 넘어간다
   function finishPoint() {
-    const index = CALIBRATION_ORDER[calibration.step];
-    if (calibration.records.length) calibration.points[index].medians.push(medianGaze(calibration.records));
+    const index = calibration.order[calibration.step];
+    // 단계 요약: 이상치를 거른 중앙값(자세 필드 포함). 점에 쓸 수 있는 기록이 없으면 null
+    const summary = robustPointSummary ? robustPointSummary(calibration.records) : null;
+    calibration.steps.push(summary);
+    // 점 표본(medians)은 옛 방식·대체 계산이 쓴다: 빠른 보정은 요약의 시선, 18단계는 예전처럼 중앙값
+    if (calibration.fast && summary) calibration.points[index].medians.push(summary.gaze);
+    else if (!calibration.fast && calibration.records.length) calibration.points[index].medians.push(medianGaze(calibration.records));
     // 기록 분석용: 어느 점(point)의 몇 번째 차례(step)였는지 붙여 모두 남긴다
     for (const record of calibration.records) calibration.log.push({...record, point: index, step: calibration.step});
     calibration.step++;
   }
-  // 18번을 모두 보면 회귀로 시선 → 화면 관계를 배운다
+  // 단계를 모두 보면 회귀로 시선 → 화면 관계를 배운다
   function learn() {
     const missing = calibration.points.filter(p => !p.medians.length).length;
     if (missing) {
@@ -267,10 +358,13 @@
       return;
     }
     try {
-      model = fitPoints(calibration.points);
+      // 빠른 보정: 처음과 끝이 같은 가운데 점이라 두 값의 차이로 그동안 쌓인 선형 흐름(drift)을 걷어낸다
+      const steps = calibration.fast && cancelLinearDrift ? cancelLinearDrift(calibration.steps, calibration.order) : calibration.steps;
+      model = fitPoseFromSteps(steps) || fitPoints(calibration.fast ? pointsFromSteps(steps) : calibration.points);
     } catch (error) { calibrationFailed(error.message); return; }
     model.method = calibrationMethod();
     model.calibratedAt = Date.now(); // 클릭 기록을 어느 보정에서 나왔는지 묶는 번호
+    model.calibrationMode = calibration.fast ? 'fast' : 'standard';
     const heads = calibration.log.filter(r => r.head).map(r => r.head);
     if (heads.length) {
       const [roll, distance] = average(heads);
@@ -279,7 +373,28 @@
     }
     const openness = calibration.log.map(r => r.openness).filter(Number.isFinite);
     if (openness.length) model.eyeRange = eyeRange(openness);
+    // 작은 눈 대응: 열림 범위와 작은 눈 여부(눈 크기 경고가 깜빡이지 않게 하는 데 쓴다)
+    const eyeInfo = adaptiveEyeRange ? adaptiveEyeRange(calibration.log) : null;
+    if (eyeInfo) model.eyeInfo = eyeInfo;
     judge();
+  }
+  // 흐름을 걷어낸 단계 요약 → 점 표본 [{target, medians}] (옛 방식 보정 모델의 입력)
+  function pointsFromSteps(steps) {
+    const points = CALIBRATION_POINTS.map(target => ({target, medians: []}));
+    steps.forEach((summary, i) => { if (summary) points[calibration.order[i]].medians.push(summary.gaze); });
+    return points;
+  }
+  // 자세 모델(gaze_input = "pose"): 단계마다 정규화 시선·회전·눈 중심·머리 각도·눈 열림을 한 표본으로 맞춘다.
+  // 3D 정보가 모자라거나 맞추지 못하면 null → 호출한 쪽이 옛 방식(fitPoints)으로 되돌아간다
+  function fitPoseFromSteps(steps) {
+    if (gazeInput() !== 'pose' || !fitPoseModel || !poseSample) return null;
+    const samples = steps.map((summary, i) => summary?.gazeNormalized ? poseSample(summary, CALIBRATION_POINTS[calibration.order[i]]) : null).filter(Boolean);
+    if (samples.length < 9) return null;
+    try {
+      // 'fallback' 모델도 정규화 각도(rad)로만 맞춘 단위가 같은 모델이다. 버리면 옛 방식(fitPoints)이 mm와 rad가 섞인 요약 시선으로 맞춰 엉뚱해진다
+      const fitted = fitPoseModel(samples, {smoothing: CAL.smoothing});
+      return fitted || null;
+    } catch { return null; }
   }
   // 정보 상자를 보일지 정한다. 보정 중에는 안내(진행·얼굴 상태)라서 정보 표시를 꺼 두어도 보인다
   function applyInfo() {
@@ -292,8 +407,22 @@
     if (Array.isArray(frame.iris)) record.iris = frame.iris;
     if (Number.isFinite(frame.openness)) record.openness = frame.openness;
     // 세 가지 시선 입력을 모두 남긴다: scripts/compare_inputs.cjs가 같은 보정 기록으로 방식별 오차를 비교한다
-    record.inputs = {normalized: frame.gazeNormalized || frame.gaze, camera: frame.gazeCamera, plane: frame.gazePlane};
+    record.inputs = {normalized: frame.gazeNormalized || frame.gaze, camera: frame.gazeCamera, plane: frame.gazePlane, eyePlane: frame.gazeEyePlane};
     if (Array.isArray(frame.faceCenter)) record.face = frame.faceCenter;
+    // 3D 자세 기록: 자세 모델 보정·클릭 보정과 나중에 기록을 다시 돌려 볼 때 쓴다(없는 값은 넣지 않는다)
+    const normalized = frame.gazeNormalized || frame.gaze;
+    if (Array.isArray(normalized)) record.gazeNormalized = normalized;
+    for (const name of ['gazeCamera', 'gazePlane', 'gazeEyePlane', 'normRotation', 'eyeCenter', 'faceCenter']) {
+      if (Array.isArray(frame[name])) record[name] = frame[name];
+    }
+    for (const name of ['ear', 'poseQuality', 'eyeQuality']) {
+      if (Number.isFinite(frame[name])) record[name] = frame[name];
+    }
+    // 눈꺼풀-홍채 거리는 숫자 하나이거나 [왼쪽, 오른쪽] 배열일 수 있다(백엔드가 눈마다 보낼 때)
+    const lid = frame.lidToIris;
+    if (Number.isFinite(lid)) record.lidToIris = lid;
+    else if (Array.isArray(lid) && lid.length > 0 && lid.every(Number.isFinite)) record.lidToIris = [...lid];
+    if (typeof frame.smallEye === 'boolean') record.smallEye = frame.smallEye;
   }
   // 오차를 계산하고 기록을 서버에 보낸 뒤, 쓸지 말지 정한다
   function judge() {
@@ -303,6 +432,7 @@
     const pixelRms = Math.round(rms * Math.hypot(innerWidth, innerHeight) / Math.SQRT2);
     // 나중에 회귀·입력을 바꿨을 때 같은 자료로 비교할 수 있도록 원래 값을 모두 남긴다
     send({type: 'calibrationLog', screen: [innerWidth, innerHeight], method: calibrationMethod(), gazeInput: gazeInput(), smoothing: CAL.smoothing,
+      calibrationMode: calibration.fast ? 'fast' : 'standard', modelKind: model.kind || 'plain', order: calibration.order, steps: calibration.steps,
       crossError: rms, errorPixels: pixelRms, points: calibration.points, records: calibration.log});
     if (!Number.isFinite(rms)) { calibrationFailed('시선 좌표 계산에 실패했습니다. 다시 보정해 주세요.'); return; }
     if (rms > CAL.max_error) {
@@ -329,7 +459,7 @@
     send({type: 'calibrated', model, layout});
     // 상태 줄은 다음 프레임에 바로 바뀌므로 보정 결과는 따로 계속 보여 준다
     shadow.querySelector('#quality').textContent = `보정 결과: 점 오차 약 ${pixelRms}px`;
-    status(`준비됨 · 9점 보정 · 점 오차 약 ${pixelRms}px · ${clickHint()}.`);
+    status(`준비됨 · ${model.calibrationMode === 'fast' ? '빠른 보정' : '9점 보정'} · 점 오차 약 ${pixelRms}px · ${clickHint()}.`);
   }
   function calibrationFailed(message) {
     running = false; clearInterval(timer); invalidate();
@@ -355,6 +485,10 @@
       const signed = (value, digits) => `${value >= 0 ? '+' : ''}${value.toFixed(digits)}`;
       text += ` · 보정 대비 ${signed(roll, 1)}° ${signed(pitch, 1)}° ${signed(distance, 0)}%`;
     }
+    // 자세 보정·작은 눈 대응이 켜져 있는지 짧게 알린다
+    if (model?.kind === 'pose') text += ' · 자세 보정 활성';
+    if (message.smallEye || model?.eyeInfo?.smallEye) text += ' · 작은 눈 적응';
+    if (message.poseHeld) text += ' · 자세 튐 보류';
     shadow.querySelector('#head').textContent = text;
   }
   // 속도: 카메라 크기·fps(서버가 새 프레임을 받은 빈도), 시선 fps(시선 결과가 나온 빈도)와 추론 시간·지연,
@@ -369,8 +503,9 @@
       `(추론 ${perf.inference ?? '-'}ms, 지연 ${perf.age ?? '-'}ms) · 페이지 ${fps(pageRate.value(now))}fps`;
   }
   // 보정 때보다 눈을 너무 크게/작게 뜨면 알려 준다 (그때는 예측이 틀어지기 쉽다)
-  function showEyeSize(openness) {
-    const size = eyeSize(openness, model.eyeRange);
+  // 작은 눈은 열림 값이 원래 흔들리므로 넉넉한 여유와 지속 시간(디바운스)을 둬서 경고가 깜빡이지 않게 한다
+  function showEyeSize(message, now) {
+    const size = eyeWarning ? eyeWarning.update(message.openness, model.eyeInfo || model.eyeRange, now) : eyeSize(message.openness, model.eyeRange);
     shadow.querySelector('#eyesize').textContent =
       size === 'big' ? '눈을 보정 때보다 크게 떴어요 · 평소처럼 뜨세요' :
       size === 'small' ? '눈을 보정 때보다 작게 떴어요 · 평소처럼 뜨세요' : '';
@@ -467,26 +602,55 @@
   }
   // 클릭 연속 보정: 작은 요소를 클릭하면 그 순간 시선 입력과 요소 가운데를 보정 표본으로 더해 다시 맞춘다(config [calibration] click_refit).
   // 켜고 끄는 것과 상관없이 모든 클릭을 logs/clicks.jsonl에 남겨 scripts/replay_clicks.cjs로 켰을 때와 껐을 때를 같은 자료로 비교한다
+  // 클릭 순간 직전 0.5초의 자세 정보를 하나로 합친다(이상치를 거른 중앙값, 회전은 올바른 회전 행렬로). 합칠 수 없으면 마지막 프레임 값
+  function lockPose(recent) {
+    const records = recent.map(p => p.pose).filter(Boolean);
+    const summary = robustPointSummary ? robustPointSummary(records) : null;
+    const source = summary || records.at(-1);
+    if (!source) return null;
+    const {gazeNormalized, normRotation, eyeCenter, faceCenter, head, openness, lidToIris, smallEye} = source;
+    return {gazeNormalized, normRotation, eyeCenter, faceCenter, head, openness, lidToIris, smallEye};
+  }
+  // 자세 모델의 클릭 표본: 클릭한 요소 가운데가 목표, 자세 정보가 없거나 큰 요소면 null
+  function poseClickSample(item, pose, screen) {
+    if (!pose?.gazeNormalized || !pose.normRotation || !(pose.eyeCenter || pose.faceCenter)) return null;
+    if (item.rect[2] > CAL.click_max_px || item.rect[3] > CAL.click_max_px) return null;
+    const sample = {target: [(item.rect[0] + item.rect[2] / 2) / screen[0], (item.rect[1] + item.rect[3] / 2) / screen[1]],
+      gazeNormalized: pose.gazeNormalized, normRotation: pose.normRotation, eyeCenter: pose.eyeCenter, faceCenter: pose.faceCenter, head: pose.head, openness: pose.openness};
+    for (const key of Object.keys(sample)) { if (sample[key] === undefined) delete sample[key]; }
+    return sample;
+  }
+  // 클릭 연속 보정: 작은 요소를 클릭하면 그 순간 시선 입력과 요소 가운데를 보정 표본으로 더해 다시 맞춘다(config [calibration] click_refit).
+  // 켜고 끄는 것과 상관없이 모든 클릭을 logs/clicks.jsonl에 남겨 scripts/replay_clicks.cjs로 켰을 때와 껐을 때를 같은 자료로 비교한다.
+  // 자세 모델이면 자세·거리가 다른 클릭일수록 모델의 깊이·기울기·머리 누설 항이 풀리도록 refitPoseWithClicks로 다시 맞춘다
   function learnFromClick(item, gaze, input) {
     if (!model || !input) return;
     const screen = [innerWidth, innerHeight];
-    const sample = clickSample(input.gaze, item.rect, screen);
+    // 'fallback'도 자세 모델과 같은 표본 형식(model.samples = 자세 표본)이라 옛 refitWithClicks(시선 표본 {target, gaze} 전용)로 보내면 안 된다
+    const posed = (model.kind === 'pose' || model.kind === 'fallback') && !!refitPoseWithClicks;
+    const sample = posed ? poseClickSample(item, input.pose, screen) : clickSample(input.gaze, item.rect, screen);
     const clicks = sample ? [...(model.clicks || []), sample] : (model.clicks || []);
     let result = {accepted: false};
-    if (sample && CAL.click_refit) result = refitWithClicks(model, clicks);
-    if (result.model) model = result.model;
+    if (sample && CAL.click_refit) result = posed ? refitPoseWithClicks(model, clicks, CAL) : refitWithClicks(model, clicks);
+    if (posed) {
+      // refitPoseWithClicks는 거절하면 받은 모델을 그대로 돌려줘서(클릭이 3개 모자랄 때도) 클릭 목록은 여기서 직접 쌓는다
+      if (sample) model = {...(result.model || model), clicks: CAL.click_samples > 0 ? clicks.slice(-CAL.click_samples) : []};
+    } else if (result.model) model = result.model;
     else if (sample) model.clicks = CAL.click_samples > 0 ? clicks.slice(-CAL.click_samples) : [];
     if (sample) send({type: 'calibrated', model, layout}); // 다른 탭·다음 실행에서도 이어서 쓴다
-    send({type: 'clickLog', time: Date.now(), calibratedAt: model.calibratedAt, method: calibrationMethod(), gazeInput: gazeInput(),
+    // 자세 모델의 기본 표본(model.samples)은 {target, gaze}가 아니라 자세 표본이라 base에 넣지 않는다(replay_clicks.cjs가 옛 모델 기록으로만 읽게)
+    send({type: 'clickLog', time: Date.now(), calibratedAt: model.calibratedAt, method: calibrationMethod(), gazeInput: gazeInput(), modelKind: model.kind || 'plain',
       smoothing: CAL.smoothing, refit: CAL.click_refit, screen, rect: item.rect, predicted: gaze, input: input.gaze, inputs: input.inputs,
-      face: input.face, used: !!sample, accepted: result.accepted, baseError: result.before, refitError: result.after,
-      heldOutError: result.held, plainError: result.plain,
-      clicks: (model.clicks || []).length, base: model.samples, selectMethod, selectSwitches, filter: filterChoices[filterIndex].name});
+      face: input.face, normRotation: input.pose?.normRotation, eyeCenter: input.pose?.eyeCenter, pose: input.pose, used: !!sample, accepted: result.accepted,
+      baseError: result.before, refitError: result.after, heldOutError: result.held, plainError: result.plain,
+      clicks: (model.clicks || []).length, ...(posed ? {poseBase: model.samples} : {base: model.samples}), selectMethod, selectSwitches, filter: filterChoices[filterIndex].name});
     selectSwitches = 0;
     if (sample && CAL.click_refit) status(result.accepted ? `클릭 완료 · 보정에 반영(클릭 ${model.clicks.length}개)` : '클릭 완료 · 이번 클릭은 보정에 넣지 않음');
   }
   function frame(message) {
     if (!running) return;
+    // 자세(PnP)가 한 프레임만 튄 것은 마지막으로 믿은 자세로 붙잡는다. 보정 중에는 쓰지 않는다
+    if (poseStabilizer && !calibration) message = poseStabilizer.filter(message);
     message = selectGaze(message); // 보정·예측에 쓸 시선 입력으로 바꾼다(config.toml [calibration] gaze_input)
     const now = performance.now(); lastFrame = now;
     shadow.querySelector('#eyes').textContent = !message.valid ? '눈 추적 끊김' : message.eyesReady === false ? '눈 뜬 상태 학습 중' : message.closed ? '양눈 감음' : message.closing ? '눈 감는 중' : '눈 뜸';
@@ -507,7 +671,7 @@
     if (calibration?.result) return; // '그래도 사용' 버튼을 기다리는 중
     if (calibration) { calibrate(message, now); return; }
     if (!model) return;
-    showEyeSize(message.openness);
+    showEyeSize(message, now);
     if (selected && !unchanged(selected)) invalidate();
     const wasActive = clicker.active;
     const clicked = clicker.update(message, mode === 'scroll' ? scrollExit : selected);
@@ -518,7 +682,8 @@
       lockGaze = recent.length ? average(recent) : null;
       const inputs = trail.filter(p => now - p.time < 500 && Array.isArray(p.gaze));
       lockInput = inputs.length ? {gaze: medianGaze(inputs),
-        inputs: {normalized: message.gazeNormalized || message.gaze, camera: message.gazeCamera, plane: message.gazePlane}, face: message.faceCenter} : null;
+        inputs: {normalized: message.gazeNormalized || message.gaze, camera: message.gazeCamera, plane: message.gazePlane, eyePlane: message.gazeEyePlane}, face: message.faceCenter,
+        pose: lockPose(inputs)} : null;
     }
     if (clicker.active) {
       scrollVelocity = 0;
@@ -537,17 +702,21 @@
     else if (usesMouth()) mouthResult();
     else if (clicker.result === 'no-target') status('눈 감기는 인식됐지만 선택된 대상이 없습니다.');
     else if (clicker.result === 'short') status(`짧은 깜빡임 · 클릭하려면 ${seconds(CLICK.eyes_min_ms)}초 이상 감아 주세요.`);
-    if (!message.gaze) return;
-    const point = predict(model, message.gaze);
-    // 계산 실패나 화면 밖 멀리(10% 넘게)는 버린다
-    if (point.some(v => !Number.isFinite(v) || v < -.1 || v > 1.1)) { resetFilter(); hideCursor(); return; }
+    if (!Array.isArray(message.gaze)) return;
+    const point = predictFrame(model, message);
+    // 계산 실패(자세 모델에서 시선이 화면과 만나지 않는 경우 포함)나 화면 밖 멀리(10% 넘게)는 버린다
+    if (!point || point.some(v => !Number.isFinite(v) || v < -.1 || v > 1.1)) { resetFilter(); hideCursor(); return; }
     const xy = [point[0] * innerWidth, point[1] * innerHeight];
-    // 필터를 끈 상태면 원본 점을 그대로 쓴다. 대상 선택에는 이 필터 결과(smooth)를 쓴다
-    smooth = filter ? filter.update(xy, now) : xy;
+    // 필터를 끈 상태면 원본 점을 그대로 쓴다. 대상 선택에는 이 필터 결과(smooth)를 쓴다.
+    // 세 번째 인자는 자세 적응 필터가 쓰는 신뢰도·머리 각도(다른 필터는 무시한다)
+    const meta = {confidence: frameConfidence ? frameConfidence(message) : 1, headYaw: message.headYaw, headPitch: message.headPitch, headRoll: message.headRoll};
+    smooth = filter ? filter.update(xy, now, meta) : xy;
     showDot('#raw', xy);
     showDot('#cursor', smooth);
     if (DEMO_PAGE) window.postMessage({type: 'eye_cur:gaze', x: smooth[0], y: smooth[1]}, location.origin);
-    trail.push({raw: xy, filtered: smooth, gaze: message.gaze, time: now});
+    const poseRecord = {gaze: message.gaze};
+    annotate(poseRecord, message); // 클릭 순간의 자세 정보(정규화 시선·회전·눈 중심 등)를 최근 0.5초만큼 들고 있는다
+    trail.push({raw: xy, filtered: smooth, gaze: message.gaze, pose: poseRecord, time: now});
     trail = trail.filter(p => now - p.time < GRAPH_MS);
     showJitter(now);
     drawGraph(now);
@@ -602,11 +771,13 @@
   }
   function nextFilter() {
     filterIndex = (filterIndex + 1) % filterChoices.length;
+    filterTouched = true;
     filter = filterChoices[filterIndex].create();
     resetFilter(); // 이전 필터의 점이 섞이지 않게 떨림 기록도 새로 시작
     showFilterName();
   }
   function nextSelector() {
+    selectorTouched = true;
     useSelector(selectMethod === 'bayes' ? 'nearest' : 'bayes');
     invalidate();
     showFilterName();
@@ -841,15 +1012,63 @@
     // 처리한 뒤에 답한다: 워커는 이 답을 받아야 다음 frame을 보내므로, 처리가 느려도 프레임이 쌓이지 않는다
     try { receive(message); } finally { reply?.({ok: true}); }
   });
+  // 서버 설정(config.toml)이 start보다 늦게 왔을 때(콜드 스타트) 기본값으로 시작한 것들을 진짜 설정으로 다시 맞춘다:
+  // 대상 고르기·필터, 이어 쓸지 미뤄 둔 저장 보정, 아직 시작하지 않은 보정(빠른 보정 여부·점 순서·수집기·안내 글)
+  function applyServerSettings(message) {
+    hasServerSettings = true;
+    configure(message);
+    if (clicker && !clicker.active && usesMouth() !== clicker instanceof MouthClick) clicker = usesMouth() ? new MouthClick() : new Blink();
+    if (!running || !shadow) return;
+    if (!selectorTouched) useSelector(SETTINGS.select.method);
+    if (!filterTouched && useDefaultFilter()) resetFilter(); // 사용자가 F로 고른 필터는 그대로 둔다
+    showFilterName();
+    // 미뤄 둔 저장 보정(또는 임시로 이어 쓰던 모델)을 진짜 방식으로 다시 판단한다
+    const saved = pendingCalibration;
+    pendingCalibration = null;
+    if (saved) {
+      if (sameLayout(saved.layout, layout) && usableSavedModel(saved)) {
+        if (!model) {
+          model = saved.model; calibration = null;
+          shadow.querySelector('#veil').hidden = true;
+          shadow.querySelector('#panel').classList.remove('calibrating');
+          applyInfo(); showDrift();
+          if (model.pixelError) shadow.querySelector('#quality').textContent = `보정 결과: 점 오차 약 ${model.pixelError}px`;
+          status('저장된 보정으로 계속합니다 · 어긋나면 확장 아이콘의 다시 보정을 누르세요.');
+        }
+      } else {
+        model = null;
+        send({type: 'calibrationInvalid'});
+        if (!calibration) beginCalibration();
+      }
+    } else if (model && model.method !== calibrationMethod()) {
+      // 저장 보정 없이 이어 쓰던 모델도 settings로 방식이 달라졌으면 쓰지 않는다
+      model = null;
+      send({type: 'calibrationInvalid'});
+      beginCalibration();
+    }
+    // 아직 한 점도 보지 않은 보정은 진짜 설정으로 새로 맞춘다
+    if (calibration && !calibration.result && calibration.step === 0 && !calibration.log.length && !calibration.records.length) {
+      calibration.fast = useFastCalibration();
+      calibration.order = calibration.fast ? calibrationOrder() : CALIBRATION_ORDER;
+      calibration.collector = null;
+      shadow.querySelector('#guide').innerHTML = guideHtml(calibration.fast);
+      showPoint(calibration.shownAt);
+    }
+  }
+  // 보정 화면을 (다시) 띄운다: 임시로 이어 쓰던 보정이 settings가 오고 나서 쓸 수 없다고 밝혀졌을 때
+  function beginCalibration() {
+    calibration = newCalibration();
+    shadow.querySelector('#veil').hidden = false;
+    shadow.querySelector('#guide').innerHTML = guideHtml(calibration.fast);
+    shadow.querySelector('#panel').classList.add('calibrating');
+    applyInfo(); showDrift();
+    showPoint(null); status('9점 보정 · 카메라 연결 대기 중…');
+  }
   function receive(message) {
     if (message.type === 'start') { start(message); return; }
     if (message.context !== currentContext) return;
     // 서버가 켜질 때 보내는 config.toml 값. 클릭 방식이 바뀌었으면 클릭 판정기도 바꾼다
-    if (message.type === 'settings') {
-      configure(message);
-      if (clicker && !clicker.active && usesMouth() !== clicker instanceof MouthClick) clicker = usesMouth() ? new MouthClick() : new Blink();
-      return;
-    }
+    if (message.type === 'settings') { applyServerSettings(message); return; }
     if (message.type === 'suspend') { end(); return; }
     if (message.type === 'stopped') { end(message.message); return; }
     if (!running) return;

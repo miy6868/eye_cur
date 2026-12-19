@@ -6,7 +6,7 @@ const {randomUUID} = require('node:crypto');
 
 // stored: 가짜 chrome.storage.local 내용. 같은 객체를 넘기면 워커를 다시 켠 상황을 흉내 낸다
 function harness(stored = {}) {
-  const handlers = {}, sent = [], sockets = [], injected = [];
+  const handlers = {}, sent = [], sockets = [], injected = [], injectedFiles = [];
   let keepAwake = null; // 가짜 chrome.power: 지금 요청 중인 화면 유지 단계
   const event = name => ({addListener: fn => { handlers[name] = fn; }});
   let selected = 1;
@@ -41,7 +41,7 @@ function harness(stored = {}) {
     },
     scripting: {executeScript: async args => {
       if (failInjection) { failInjection = false; throw new Error('Frame was removed.'); }
-      injected.push(args.target.tabId); if (delayedInjection) { const fn = delayedInjection; delayedInjection = null; await fn(); }
+      injected.push(args.target.tabId); injectedFiles.push(args.files); if (delayedInjection) { const fn = delayedInjection; delayedInjection = null; await fn(); }
     }},
     windows: {WINDOW_ID_NONE: -1, get: async () => ({id: 1, focused}), onFocusChanged: event('focus')},
     power: {requestKeepAwake: level => { keepAwake = level; }, releaseKeepAwake: () => { keepAwake = null; }},
@@ -62,7 +62,7 @@ function harness(stored = {}) {
     handlers.message(body, sender, reply => { response = reply; });
     await flush(); return response;
   };
-  return {sent, sockets, injected, handlers, message, flush,
+  return {sent, sockets, injected, injectedFiles, handlers, message, flush,
     activate: async id => { selected = id; handlers.activated({tabId: id, windowId: 1}); await flush(); },
     focus: async value => { focused = value; handlers.focus(value ? 1 : -1); await flush(); },
     delayNext: fn => { delayedInjection = fn; },
@@ -302,4 +302,30 @@ test('a slow page gets the newest frame instead of a backlog', async () => {
   assert.deepEqual(h.sent.filter(m => m.type === 'frame').map(m => [m.n, m.frameId]), [[1, 0], [3, 0]]);
   await h.sockets[0].receive({type: 'frame', n: 4});
   assert.equal(h.sent.at(-1).n, 4);
+});
+
+test('executeScript injects the helper modules before core.js and content.js, in dependency order', async () => {
+  const h = harness();
+  await h.message({type: 'start', tabId: 1, token: 'test'});
+  assert.equal(h.injected.length, 1);
+  const files = [...h.injectedFiles[0]]; // 워커 vm의 배열이라 realm이 달라 복사해서 비교한다
+  assert.deepEqual(files, ['vendor/es-hangul.js', 'pose_model.js', 'small_eye.js', 'fast_cal.js', 'pose_filter.js', 'core.js', 'dom.js', 'content.js']);
+  const at = name => files.indexOf(name);
+  for (const helper of ['pose_model.js', 'small_eye.js', 'fast_cal.js', 'pose_filter.js']) {
+    assert.ok(at(helper) >= 0 && at(helper) < at('core.js'), `${helper} must come before core.js`);
+    assert.ok(fs.existsSync(`extension/${helper}`), `${helper} must exist in extension/`);
+  }
+  assert.ok(at('core.js') < at('dom.js') && at('dom.js') < at('content.js'));
+  // 탭을 바꿔 다시 붙여도 같은 목록을 주입한다
+  await h.activate(2);
+  assert.deepEqual([...h.injectedFiles.at(-1)], files);
+});
+
+test('manifest keeps the all-frames content scripts minimal (helpers are injected by the worker, not by every frame)', () => {
+  const manifest = JSON.parse(fs.readFileSync('extension/manifest.json', 'utf8'));
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.content_scripts.length, 1);
+  assert.deepEqual(manifest.content_scripts[0].js, ['core.js', 'dom.js', 'frame.js']);
+  assert.equal(manifest.content_scripts[0].all_frames, true);
+  assert.equal(manifest.background.service_worker, 'worker.js');
 });

@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from backend.config import CONFIG
 from backend.gaze_geometry import gaze_inputs, vector_to_yaw_pitch
-from backend.tracker import FACE_3D, FACE_IDS, face_tensor, face_warp, iris_offset, thread_count
+from backend.head_pose import HeadPoseEstimator
+from backend.tracker import FACE_3D, FACE_IDS, face_tensor, face_warp, iris_offset, normalize_face, thread_count
 
 
 class NormalizationTests(unittest.TestCase):
@@ -67,6 +68,36 @@ class NormalizationTests(unittest.TestCase):
         with self.assertRaises(ValueError): face_warp(points, camera, np.zeros(5))
 
 
+    def test_face_warp_reports_eye_center_pose_quality_and_rotation(self):
+        # 6점만 채운 입력(estimator 없음)에서도 눈 중심·자세 품질·얼굴 방향·머리 회전 행렬을 낸다
+        points, camera, center = self.fixture([.05, -.1, .02])
+        _, head = face_warp(points, camera, np.zeros(5))
+        for key in ('eyeCenter', 'leftEyeCenter', 'rightEyeCenter', 'headRotation', 'poseQuality', 'faceAngle',
+                    'normRotation', 'faceCenter', 'headRoll', 'headPitch', 'headYaw', 'headDistance'):
+            self.assertIn(key, head, key)
+        self.assertEqual(len(head['eyeCenter']), 3)
+        self.assertEqual(len(head['headRotation']), 9)
+        self.assertEqual(len(head['faceAngle']), 2)
+        self.assertGreater(head['poseQuality'], .5)
+        self.assertLessEqual(head['poseQuality'], 1)
+        # 눈 중심은 얼굴 중심보다 카메라에 가깝지 않고(머리 안쪽), 두 눈의 가운데다
+        np.testing.assert_allclose(head['eyeCenter'], np.mean([head['leftEyeCenter'], head['rightEyeCenter']], axis=0), atol=.2)
+        self.assertAlmostEqual(head['faceAngle'][0], np.degrees(np.arctan2(center[0], center[2])), delta=.1)
+
+    def test_estimator_and_stamp_are_passed_through_and_old_signatures_still_work(self):
+        points, camera, _ = self.fixture([.02, .05, 0])
+        estimator = HeadPoseEstimator()
+        warp, head = face_warp(points, camera, np.zeros(5), estimator, 1000)
+        self.assertEqual(warp.shape, (3, 3))
+        self.assertIn('eyeCenter', head)
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        face, head = normalize_face(frame, points, camera, np.zeros(5))   # 예전 4인자 호출
+        self.assertEqual(face.shape, (224, 224, 3))
+        face, head = normalize_face(frame, points, camera, np.zeros(5), estimator, 1050)
+        self.assertEqual(face.shape, (224, 224, 3))
+        self.assertIn('poseQuality', head)
+
+
 if __name__ == '__main__': unittest.main()
 
 
@@ -109,3 +140,22 @@ class DenormalizationTests(unittest.TestCase):
             gaze = vector_to_yaw_pitch(rotation @ vector)
             inputs = gaze_inputs(gaze, head)
             np.testing.assert_allclose(inputs["gazePlane"], target[:2], atol=1.5)
+
+    def test_eye_plane_point_uses_eye_center_as_the_gaze_origin(self):
+        # 눈 중심에서 같은 카메라 평면 점을 보면 머리 자세가 달라도 gazeEyePlane이 그 점이다
+        target = np.array([30., -60., 0.])
+        for pose in ([0, 0, 0], [.1, -.15, .1], [-.12, .1, -.2]):
+            points, camera, _ = self.fixture(pose)
+            _, head = face_warp(points, camera, np.zeros(5))
+            rotation = np.array(head["normRotation"]).reshape(3, 3)
+            vector = -(target - np.array(head["eyeCenter"])); vector /= np.linalg.norm(vector)
+            inputs = gaze_inputs(vector_to_yaw_pitch(rotation @ vector), head)
+            self.assertIn("gazeEyePlane", inputs)
+            np.testing.assert_allclose(inputs["gazeEyePlane"], target[:2], atol=1.5)
+            self.assertIn("gazePlane", inputs)
+
+    def test_eye_plane_is_missing_without_eye_center(self):
+        points, camera, _ = self.fixture([0, 0, 0])
+        _, head = face_warp(points, camera, np.zeros(5))
+        del head["eyeCenter"]
+        self.assertNotIn("gazeEyePlane", gaze_inputs([0.0, 0.0], head))

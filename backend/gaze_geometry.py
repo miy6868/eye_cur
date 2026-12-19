@@ -43,15 +43,79 @@ def plane_point(center, vector):
     return [float(point[0]), float(point[1])]
 
 
+def apply_head_kappa(gaze, kappa=(0.0, 0.0), gain=(1.0, 1.0)):
+    """정규화(머리 기준) 공간의 시선에 이득(gain)과 개인 시각축 오프셋(kappa)을 적용한다.
+
+    gaze·kappa·gain 모두 [yaw(좌우), pitch(위아래)] 순서이고, 각도는 라디안이다.
+    부호 규칙은 gaze와 같다(yaw·pitch 양의 방향이 UniGaze 벡터 규칙의 양의 방향).
+    결과 = [gain_yaw · yaw + kappa_yaw, gain_pitch · pitch + kappa_pitch].
+
+    반드시 denormalize(카메라 기준으로 되돌리기) '전에' 적용해야 한다. kappa는 머리에 붙어 있는 값이라
+    머리를 돌리거나 기울여도 머리 좌표계에서는 늘 같다. 화면(카메라) 공간에서 더하면 머리 yaw/roll에 따라 어긋난다."""
+    return [float(gain[0] * gaze[0] + kappa[0]), float(gain[1] * gaze[1] + kappa[1])]
+
+
+def plane_point_tilted(origin, vector, tilt_pitch_rad=0.0, depth_scale=1.0, plane_z=0.0):
+    """시선(원점 origin, 카메라 기준 mm)이 기울어진 화면 평면과 만나는 점을 화면 평면 좌표 [px, py] mm로 낸다.
+
+    - 시선 광선: scaled_origin + s·(-vector). vector는 UniGaze 규칙이라 실제 시선은 -vector 방향이다.
+    - scaled_origin = [x, y, z · depth_scale]: 카메라 초점거리 추정 오차 때문에 깊이(z)가 일정 비율로 틀어지므로
+      깊이만 depth_scale로 보정한다(1.0이면 보정 없음).
+    - 화면 평면: 점 (0, 0, plane_z)를 지나고, 카메라 X축을 중심으로 tilt_pitch_rad만큼 기울어져 있다.
+      단위 법선 normal = [0, sin t, cos t], 평면 안의 직교 축은 u = [1, 0, 0](오른쪽), v = [0, cos t, -sin t](아래쪽).
+      반환값은 교점을 (0, 0, plane_z) 기준으로 u, v에 투영한 [px, py]다.
+    - tilt=0, depth_scale=1, plane_z=0이면 plane_point(origin, vector)와 같은 값이다(z=0 평면의 [x, y]).
+    - JS(pose_model.js)와 같은 식을 쓴다. 바꾸면 양쪽을 함께 바꿔야 한다.
+
+    시선이 평면과 거의 나란하거나(vector·normal < MIN_FORWARD), 눈이 평면 뒤에 있거나(부호 있는 거리 ≤ 0),
+    depth_scale ≤ 0이거나, 값이 유한하지 않으면 None."""
+    origin = np.asarray(origin, dtype=np.float64)
+    vector = np.asarray(vector, dtype=np.float64)
+    depth_scale = float(depth_scale)
+    scaled_origin = np.array([origin[0], origin[1], origin[2] * depth_scale], dtype=np.float64)
+    normal = np.array([0.0, np.sin(tilt_pitch_rad), np.cos(tilt_pitch_rad)], dtype=np.float64)
+    u = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    v = np.array([0.0, np.cos(tilt_pitch_rad), -np.sin(tilt_pitch_rad)], dtype=np.float64)
+    plane_origin = np.array([0.0, 0.0, float(plane_z)], dtype=np.float64)
+    denom = float(np.dot(vector, normal))
+    signed_dist = float(np.dot(scaled_origin - plane_origin, normal))
+    if (not np.isfinite(denom) or not np.isfinite(signed_dist)
+            or denom < MIN_FORWARD or signed_dist <= 0.0 or depth_scale <= 0.0):
+        return None
+    s = signed_dist / denom
+    hit = scaled_origin - s * vector
+    rel = hit - plane_origin
+    return [float(np.dot(rel, u)), float(np.dot(rel, v))]
+
+
+def project_pose_gaze(gaze, norm_rotation, origin, kappa=(0.0, 0.0), gain=(1.0, 1.0),
+                      tilt_pitch_rad=0.0, depth_scale=1.0, plane_z=0.0):
+    """정규화 시선 [yaw, pitch] → 화면 평면 좌표 [px, py] mm(교점이 없으면 None)를 한 번에 계산한다.
+    순서: ① apply_head_kappa(정규화 공간에서 gain·kappa) → ② denormalize(카메라 기준 벡터) →
+    ③ plane_point_tilted(기울어진 화면 평면과 교차). origin은 눈 중심(카메라 기준 mm)."""
+    corrected = apply_head_kappa(gaze, kappa=kappa, gain=gain)
+    vector, _ = denormalize(corrected, norm_rotation)
+    return plane_point_tilted(origin, vector, tilt_pitch_rad=tilt_pitch_rad, depth_scale=depth_scale, plane_z=plane_z)
+
+
 def gaze_inputs(gaze, head):
-    """정규화 시선과 머리 정보(face_warp의 normRotation, faceCenter) → 프레임에 붙일 추가 시선 값.
-    머리 정보가 없으면 빈 dict(예전처럼 정규화 시선만 쓴다)."""
-    rotation, center = head.get("normRotation"), head.get("faceCenter")
-    if rotation is None or center is None:
+    """정규화 시선과 머리 정보(face_warp의 normRotation, faceCenter, 선택적으로 eyeCenter) → 프레임에 붙일 추가 시선 값.
+    - gazeCamera: 카메라 기준 [yaw, pitch]. normRotation이 있고 faceCenter·eyeCenter 중 하나라도 있을 때 낸다.
+    - gazePlane: faceCenter에서 나간 시선의 z = 0 평면 교점(예전과 같음).
+    - gazeEyePlane: eyeCenter가 있을 때 eyeCenter에서 나간 시선의 교점. 눈 중심이 시선의 실제 원점이라
+      얼굴 중심을 쓸 때 생기는 지렛대 오차(머리 pitch 등)가 없다.
+    머리 정보가 없으면(normRotation이 없거나 faceCenter·eyeCenter가 모두 없으면) 빈 dict(예전처럼 정규화 시선만 쓴다)."""
+    rotation, center, eye = head.get("normRotation"), head.get("faceCenter"), head.get("eyeCenter")
+    if rotation is None or (center is None and eye is None):
         return {}
     vector, camera = denormalize(gaze, rotation)
     values = {"gazeCamera": camera}
-    point = plane_point(center, vector)
-    if point is not None:
-        values["gazePlane"] = point
+    if center is not None:
+        point = plane_point(center, vector)
+        if point is not None:
+            values["gazePlane"] = point
+    if eye is not None:
+        eye_point = plane_point(eye, vector)
+        if eye_point is not None:
+            values["gazeEyePlane"] = eye_point
     return values

@@ -412,7 +412,7 @@ test('gazeInput falls back to normalized for an unknown setting', () => {
   SETTINGS.calibration.gaze_input = 'wrong';
   assert.equal(gazeInput(), 'normalized');
   SETTINGS.calibration.gaze_input = saved;
-  assert.deepEqual(Object.keys(GAZE_INPUTS), ['normalized', 'camera', 'plane']);
+  assert.deepEqual(Object.keys(GAZE_INPUTS), ['normalized', 'camera', 'plane', 'eye_plane', 'pose']);
 });
 
 // 9점 보정 뒤 시선 값이 통째로 밀린 상황: 클릭 표본이 밀린 만큼을 배운다
@@ -527,4 +527,314 @@ test('OneEuroFilter smooths small jitter but follows a fast move', () => {
 test('filter list starts at the fixation filter and every entry can be made', () => {
   assert.equal(FILTERS[DEFAULT_FILTER].name, '응시 고정(120px)');
   for (const choice of FILTERS) { const f = choice.create(); if (f) assert.equal(f.update([1, 2], 0).length, 2); }
+});
+
+// ── 자세 모델·빠른 보정 통합 ──
+const core = require('../extension/core.js');
+const PoseMod = require('../extension/pose_model.js');
+const FastCal = require('../extension/fast_cal.js');
+const PoseFilterMod = require('../extension/pose_filter.js');
+const SmallEye = require('../extension/small_eye.js');
+
+// gaze_input을 잠시 바꿔 본다
+function withGazeInput(value, run) {
+  const saved = SETTINGS.calibration.gaze_input;
+  SETTINGS.calibration.gaze_input = value;
+  try { return run(); } finally { SETTINGS.calibration.gaze_input = saved; }
+}
+
+test('calibrationOrder gives the 10-step fast order by default and the 18-step order in standard mode', () => {
+  assert.equal(SETTINGS.calibration.mode, 'fast');
+  assert.deepEqual(core.calibrationOrder(), FastCal.FAST_CALIBRATION_ORDER);
+  assert.equal(core.calibrationOrder(), core.FAST_CALIBRATION_ORDER);
+  assert.equal(core.calibrationOrder().length, 10);
+  assert.equal(core.calibrationOrder({mode: 'standard'}), CALIBRATION_ORDER);
+  assert.equal(core.calibrationOrder({mode: 'bogus'}), CALIBRATION_ORDER);
+  // 9점과 18단계 순서 상수는 그대로다
+  assert.equal(CALIBRATION_POINTS.length, 9);
+  assert.equal(CALIBRATION_ORDER.length, 18);
+  // 서버 settings로 모드를 바꾼다
+  const saved = SETTINGS.calibration.mode;
+  try {
+    configure({calibration: {mode: 'standard'}});
+    assert.equal(core.calibrationOrder(), CALIBRATION_ORDER);
+    configure({calibration: {mode: 'fast'}});
+    assert.equal(core.calibrationOrder().length, 10);
+  } finally { SETTINGS.calibration.mode = saved; }
+});
+
+test('fast calibration keys come from the server settings only when they have the right type', () => {
+  const saved = structuredClone(SETTINGS.calibration);
+  try {
+    configure({calibration: {bottom_settle_ms: 600, min_collect_ms: '9', lock_records: 5, lock_mad_rad: .03, lock_mad_mm: 30}});
+    assert.equal(SETTINGS.calibration.bottom_settle_ms, 600);
+    assert.equal(SETTINGS.calibration.min_collect_ms, 520);
+    assert.equal(SETTINGS.calibration.lock_records, 5);
+    assert.equal(SETTINGS.calibration.lock_mad_rad, .03);
+    assert.equal(SETTINGS.calibration.lock_mad_mm, 30);
+  } finally { configure({calibration: saved}); }
+  assert.equal(SETTINGS.calibration.lock_records, 6);
+  // 빠른 보정이 쓰는 모든 키를 SETTINGS가 갖고 있다: 이름이 어긋나면 서버 값이 무시된다
+  for (const key of ['bottom_settle_ms', 'min_collect_ms', 'lock_records', 'lock_mad_rad', 'lock_mad_mm']) assert.ok(key in SETTINGS.calibration && key in FastCal.FAST_CAL_DEFAULTS, key);
+});
+
+test('selectGaze pose keeps the normalized gaze and prefers eye plane, then plane, then the original gaze', () => {
+  const full = {valid: true, gaze: [.1, .2], gazeCamera: [.3, .4], gazePlane: [12, -30], gazeEyePlane: [15, -25],
+    normRotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], eyeCenter: [1, 2, 500], faceCenter: [3, 4, 510], headYaw: 3, headPitch: 4, headRoll: 5, headDistance: 500,
+    openness: .8, lidToIris: .3, poseQuality: .9, eyeQuality: .8, smallEye: false, ear: .25};
+  const chosen = selectGaze(full, 'pose');
+  assert.deepEqual(chosen.gaze, [15, -25]);
+  assert.deepEqual(chosen.gazeNormalized, [.1, .2]);
+  // 자세·눈 필드는 모두 그대로
+  for (const key of ['normRotation', 'eyeCenter', 'faceCenter', 'headYaw', 'headPitch', 'headRoll', 'headDistance', 'openness', 'lidToIris', 'poseQuality', 'eyeQuality', 'smallEye', 'ear', 'gazePlane', 'gazeEyePlane']) {
+    assert.deepEqual(chosen[key], full[key], key);
+  }
+  assert.equal(full.gaze[0], .1); // 원본은 건드리지 않는다
+  // eye plane이 없으면 plane, 둘 다 없으면 원래 gaze로 되돌아간다(시선 없음으로 버리지 않는다)
+  assert.deepEqual(selectGaze({...full, gazeEyePlane: undefined}, 'pose').gaze, [12, -30]);
+  assert.deepEqual(selectGaze({...full, gazeEyePlane: [NaN, 1]}, 'pose').gaze, [12, -30]);
+  const bare = selectGaze({valid: true, gaze: [.1, .2], normRotation: full.normRotation}, 'pose');
+  assert.deepEqual(bare.gaze, [.1, .2]);
+  assert.deepEqual(bare.gazeNormalized, [.1, .2]);
+  assert.deepEqual(bare.normRotation, full.normRotation);
+  // 시선이 아예 없는 프레임은 그대로
+  const none = {valid: true};
+  assert.equal(selectGaze(none, 'pose'), none);
+});
+
+test('selectGaze eye_plane swaps the gaze like plane and drops it when the frame has none', () => {
+  const frame = {valid: true, gaze: [.1, .2], gazePlane: [12, -30], gazeEyePlane: [15, -25]};
+  assert.deepEqual(selectGaze(frame, 'eye_plane').gaze, [15, -25]);
+  assert.deepEqual(selectGaze(frame, 'eye_plane').gazeNormalized, [.1, .2]);
+  assert.equal(selectGaze({valid: true, gaze: [.1, .2], gazePlane: [12, -30]}, 'eye_plane').gaze, undefined);
+  assert.equal(selectGaze({valid: true, gaze: [.1, .2], gazeEyePlane: [1]}, 'eye_plane').gaze, undefined);
+  // 기존 입력은 그대로
+  assert.deepEqual(selectGaze(frame, 'plane').gaze, [12, -30]);
+  assert.equal(selectGaze(frame, 'normalized'), frame);
+  // 모르는 입력 이름은 normalized처럼 프레임을 그대로 돌려준다
+  assert.equal(selectGaze(frame, 'nonsense'), frame);
+});
+
+test('gazeInput accepts every supported input and falls back to normalized otherwise', () => {
+  for (const kind of ['normalized', 'camera', 'plane', 'eye_plane', 'pose']) assert.equal(withGazeInput(kind, gazeInput), kind);
+  for (const wrong of ['wrong', '', 'constructor', 'toString']) assert.equal(withGazeInput(wrong, gazeInput), 'normalized', wrong);
+  assert.equal(GAZE_INPUTS.pose, 'gazeEyePlane');
+  assert.equal(GAZE_INPUTS.eye_plane, 'gazeEyePlane');
+  // 인자 없이 부르면 설정값을 따른다
+  assert.deepEqual(withGazeInput('pose', () => selectGaze({valid: true, gaze: [.1, .2], gazeEyePlane: [5, 6]}).gaze), [5, 6]);
+});
+
+// 3D 자세 보정 합성 자료: 화면은 z = 0 평면(카메라를 지남), 머리·눈 위치가 프레임마다 달라진다
+function poseFrame(target, pose = {}) {
+  const eye = pose.eye || [0, 40, 600];
+  const screen = [(target[0] - .5) * 344, 12 + target[1] * 194, 0];
+  const actual = [screen[0] - eye[0], screen[1] - eye[1], screen[2] - eye[2]];
+  const norm = Math.hypot(...actual);
+  const toward = actual.map(v => -v / norm); // 모델이 말하는 벡터: 실제 시선의 반대 방향
+  // 정규화 회전은 단위행렬로 두면 정규화 각도가 곧 카메라 기준 각도다
+  const gaze = [Math.atan2(toward[0], toward[2]), Math.asin(toward[1])];
+  return {valid: true, target, gaze, gazeNormalized: gaze, normRotation: [1, 0, 0, 0, 1, 0, 0, 0, 1], eyeCenter: eye, faceCenter: eye,
+    head: [0, eye[2], pose.pitch ?? 0, pose.yaw ?? 0], openness: 1};
+}
+const POSE_GRID = [.1, .5, .9].flatMap(y => [.1, .5, .9].map(x => [x, y]));
+
+test('predictFrame dispatches a pose model to the pose predictor and a legacy model to predict', () => {
+  const samples = POSE_GRID.map(target => PoseMod.poseSample(poseFrame(target), target));
+  const poseModel = core.fitPoseModel(samples);
+  assert.equal(poseModel.kind, 'pose');
+  const probe = poseFrame([.3, .7]);
+  const viaCore = core.predictFrame(poseModel, probe);
+  assert.deepEqual(viaCore, PoseMod.predictPoseModel(poseModel, probe));
+  assert.ok(Math.hypot(viaCore[0] - .3, viaCore[1] - .7) < .02, `${viaCore}`);
+  // 모델이 가리키는 값이 selectGaze로 바뀐 gaze가 아니라 정규화 시선이어도 된다
+  assert.deepEqual(core.predictFrame(poseModel, selectGaze({...probe, gaze: probe.gazeNormalized, gazeEyePlane: [10, 20]}, 'pose')), viaCore);
+  // 자세 정보가 없는 프레임은 null이고 던지지 않는다
+  assert.equal(core.predictFrame(poseModel, {valid: true, gaze: [.1, .2]}), null);
+  assert.equal(core.predictFrame(poseModel, null), null);
+  // 옛 모델(kind 없음)은 predict(model, frame.gaze)와 같다
+  const legacy = fit(CALIBRATION_POINTS.map(([x, y]) => ({gaze: [x * .4 - .2, y * .3 - .1], target: [x, y]})));
+  assert.equal(legacy.kind, undefined);
+  assert.deepEqual(core.predictFrame(legacy, {gaze: [.3 * .4 - .2, .7 * .3 - .1]}), predict(legacy, [.3 * .4 - .2, .7 * .3 - .1]));
+  assert.equal(core.predictFrame(legacy, {valid: true}), null);
+  assert.equal(core.predictFrame(legacy, {gaze: 'ab'}), null);
+  assert.equal(core.predictFrame(null, {gaze: [0, 0]}), null);
+  // fallback 모델(3D 정보 없이 맞춘 자세 모델)도 자세 예측기를 쓴다
+  const flat = core.fitPoseModel(CALIBRATION_POINTS.map(([x, y]) => ({target: [x, y], gaze: [x * .4 - .2, y * .3 - .1]})));
+  assert.equal(flat.kind, 'fallback');
+  const guess = core.predictFrame(flat, {gazeNormalized: [.3 * .4 - .2, .7 * .3 - .1]});
+  assert.ok(Math.hypot(guess[0] - .3, guess[1] - .7) < .01, `${guess}`);
+});
+
+test('FILTERS ends with the pose adaptive filter and keeps the earlier indices', () => {
+  const last = FILTERS.at(-1);
+  assert.equal(last.name, '자세 적응(Pose)');
+  assert.equal(FILTERS.length, 9);
+  assert.ok(last.create() instanceof PoseFilterMod.PoseAdaptiveFilter);
+  assert.deepEqual(FILTERS.slice(0, 8).map(f => f.name), ['끔', '이동평균 강(10)', '지수평균 강(0.2)', '이동평균 최강(20)', '지수평균 최강(0.1)', '응시 고정(120px)', '응시 고정 가중(120px)', 'One Euro']);
+  assert.equal(DEFAULT_FILTER, 5);
+  // 세 번째 인자(meta)를 받아도 되고, 시선 점 둘을 낸다
+  const f = last.create();
+  f.update([100, 100], 0, {confidence: .9, headYaw: 1, headPitch: 2, headRoll: 0});
+  const out = f.update([102, 98], 110, {confidence: .9, headYaw: 1, headPitch: 2, headRoll: 0});
+  assert.equal(out.length, 2);
+  assert.ok(out.every(Number.isFinite));
+  // 다시 연결해도 필터가 겹쳐 들어가지 않는다
+  core.refreshModules();
+  assert.equal(FILTERS.filter(choice => choice.name === '자세 적응(Pose)').length, 1);
+});
+
+test('GazeCore re-exports every Wave 1 helper API from the same modules', () => {
+  const expected = {
+    FAST_CALIBRATION_ORDER: FastCal.FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS: FastCal.FAST_CAL_DEFAULTS, PointCollector: FastCal.PointCollector,
+    robustPointSummary: FastCal.robustPointSummary, cancelLinearDrift: FastCal.cancelLinearDrift, fastCalibrationProgress: FastCal.fastCalibrationProgress,
+    fitPoseModel: PoseMod.fitPoseModel, predictPoseModel: PoseMod.predictPoseModel, refitPoseWithClicks: PoseMod.refitPoseWithClicks,
+    poseSample: PoseMod.poseSample, PoseStabilizer: PoseMod.PoseStabilizer, PoseAdaptiveFilter: PoseFilterMod.PoseAdaptiveFilter,
+    adaptiveEyeRange: SmallEye.adaptiveEyeRange, DebouncedEyeWarning: SmallEye.DebouncedEyeWarning,
+    frameConfidence: SmallEye.frameConfidence, compensateSmallEyePitch: SmallEye.compensateSmallEyePitch,
+  };
+  for (const [name, value] of Object.entries(expected)) {
+    assert.ok(value !== undefined, `${name} missing in module`);
+    assert.equal(core[name], value, name);
+  }
+  assert.equal(globalThis.GazeCore, core);
+  for (const name of ['calibrationOrder', 'predictFrame', 'refreshModules']) assert.equal(typeof core[name], 'function', name);
+});
+
+test('core.js loads alone without the optional modules and picks them up once they appear', () => {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const read = name => fs.readFileSync(require('node:path').join(__dirname, '..', 'extension', name), 'utf8');
+  // 크롬의 iframe: core.js만 단독으로 들어간다(module·require 없음)
+  const context = vm.createContext({});
+  context.globalThis = context;
+  vm.runInContext(read('core.js'), context);
+  const alone = context.GazeCore;
+  assert.ok(alone && typeof alone.fit === 'function');
+  for (const name of ['PointCollector', 'fitPoseModel', 'PoseStabilizer', 'DebouncedEyeWarning', 'FAST_CALIBRATION_ORDER']) assert.equal(alone[name], undefined, name);
+  assert.equal(alone.FILTERS.length, 8);
+  // 모듈이 없으면 빠른 보정을 못 하므로 18단계로 되돌아가고, 자세 모델도 없으니 옛 모델 예측만 한다
+  assert.equal(alone.calibrationOrder().length, 18);
+  assert.equal(alone.predictFrame({kind: 'pose'}, {gaze: [.1, .2]}), null);
+  assert.equal(alone.gazeInput(), 'plane');
+  assert.equal(alone.selectGaze({valid: true, gaze: [1, 2], gazeEyePlane: [3, 4]}, 'pose').gaze[0], 3);
+  // 맨 위 프레임: 나중에 worker.js가 모듈을 주입하면 content.js가 refreshModules()로 붙인다
+  for (const name of ['pose_model.js', 'small_eye.js', 'fast_cal.js', 'pose_filter.js']) vm.runInContext(read(name), context);
+  vm.runInContext(read('core.js'), context); // 두 번째 주입은 guard로 바로 끝난다
+  assert.equal(context.GazeCore, alone);
+  assert.equal(alone.PointCollector, undefined);
+  alone.refreshModules();
+  assert.equal(typeof alone.PointCollector, 'function');
+  assert.equal(typeof alone.fitPoseModel, 'function');
+  assert.equal(alone.calibrationOrder().length, 10);
+  assert.equal(alone.FILTERS.at(-1).name, '자세 적응(Pose)');
+  assert.equal(alone.FILTERS.length, 9);
+});
+
+// ── content.js 콜드 스타트 경쟁(워커가 서버 settings보다 먼저 start를 보내는 약 20ms) ──
+// 브라우저 없이 content.js를 vm에서 돌리는 가벼운 스모크: DOM은 기록만 하는 가짜로 대신한다
+function loadContentScript() {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const read = name => fs.readFileSync(require('node:path').join(__dirname, '..', 'extension', name), 'utf8');
+  const sent = [];
+  let listener = null;
+  const elements = new Map();
+  const makeElement = () => {
+    const classes = new Set();
+    const target = {hidden: false, style: {}, textContent: '', innerHTML: '', classes};
+    const classList = {toggle: (name, on) => { if (on === undefined ? !classes.has(name) : on) classes.add(name); else classes.delete(name); }, add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name)};
+    return new Proxy(target, {
+      get(t, key) {
+        if (key in t) return t[key];
+        if (key === 'classList') return classList;
+        if (key === 'querySelectorAll') return () => [];
+        if (key === 'getBoundingClientRect') return () => ({x: 0, y: 0, width: 0, height: 0});
+        if (typeof key === 'symbol' || key === 'then') return undefined;
+        return () => undefined; // animate·addEventListener·append·remove 같은 호출은 아무 일도 하지 않는다
+      },
+      set(t, key, value) { t[key] = value; return true; },
+    });
+  };
+  const shadow = {
+    set innerHTML(html) { shadow.html = html; },
+    querySelector(selector) { if (!elements.has(selector)) elements.set(selector, makeElement()); return elements.get(selector); },
+    querySelectorAll: () => [],
+  };
+  const host = {style: {}, attachShadow: () => shadow, remove() {}};
+  const noop = () => {};
+  const context = vm.createContext({
+    console, performance, setTimeout: noop, clearTimeout: noop, setInterval: () => 1, clearInterval: noop, requestAnimationFrame: () => 1,
+    innerWidth: 1920, innerHeight: 1080, devicePixelRatio: 1, screenX: 0, screenY: 0, visualViewport: {scale: 1},
+    location: {hostname: 'example.com', port: '', pathname: '/', origin: 'https://example.com'},
+    document: {documentElement: {appendChild: noop}, createElement: () => host, addEventListener: noop, hasFocus: () => true, hidden: false, querySelectorAll: () => []},
+    window: {addEventListener: noop, postMessage: noop},
+    chrome: {runtime: {sendMessage: message => { sent.push(message); return Promise.resolve(); }, onMessage: {addListener: fn => { listener = fn; }}},
+      storage: {local: {get: () => Promise.resolve({})}, onChanged: {addListener: noop}}},
+  });
+  context.globalThis = context;
+  for (const name of ['pose_model.js', 'small_eye.js', 'fast_cal.js', 'pose_filter.js', 'core.js', 'content.js']) vm.runInContext(read(name), context);
+  const receive = message => listener(message, {}, noop);
+  const text = selector => shadow.querySelector(selector).textContent;
+  const invalid = () => sent.filter(message => message.type === 'calibrationInvalid').length;
+  return {receive, sent, shadow, invalid, text, element: selector => shadow.querySelector(selector), core: context.GazeCore};
+}
+const GEOMETRY = '1920,1080,0,0,1';
+const POSE_SETTINGS = {type: 'settings', context: 1, calibration: {gaze_input: 'pose', mode: 'fast', lead_ms: 350, settle_ms: 380, bottom_settle_ms: 500, collect_ms: 720, min_collect_ms: 520, min_records: 6, timeout_ms: 1800}};
+const savedCalibration = method => ({layout: GEOMETRY, model: {method, kind: 'pose', pixelError: 42, offset: [0.01, 0.02]}});
+
+test('content.js cold start: settings arriving after start keep the saved pose calibration and switch to the pose filter', () => {
+  const page = loadContentScript();
+  page.receive({type: 'start', context: 1, calibration: savedCalibration('unigaze-pose-fast-v2-pose'), settings: null});
+  // 서버 설정이 오기 전(gaze_input 기본 plane): 방식이 달라 보여도 저장 보정을 지우지 않고 판단을 미룬다
+  assert.equal(page.invalid(), 0);
+  page.receive(POSE_SETTINGS);
+  assert.equal(page.invalid(), 0, 'saved pose calibration must not be invalidated');
+  assert.equal(page.element('#veil').hidden, true, 'calibration screen is hidden once the saved model is adopted');
+  assert.equal(page.element('#panel').classes.has('calibrating'), false);
+  assert.match(page.text('#status'), /저장된 보정으로 계속합니다/);
+  assert.match(page.text('#quality'), /42px/);
+  assert.equal(page.core.gazeInput(), 'pose');
+  assert.match(page.text('#filter'), /필터: 자세 적응\(Pose\)/);
+  assert.equal(page.invalid(), 0);
+});
+
+test('content.js cold start: a saved calibration of another method is invalidated once, after settings arrive', () => {
+  const page = loadContentScript();
+  // 임시로 이어 쓰던(plane 기본값과 같은) 보정이 서버 설정(pose)으로 틀려지는 경우
+  page.receive({type: 'start', context: 1, calibration: savedCalibration('unigaze-pose-fast-v2-plane'), settings: null});
+  assert.equal(page.invalid(), 0);
+  assert.equal(page.element('#veil').hidden, true, 'tentatively adopted until settings arrive');
+  page.receive(POSE_SETTINGS);
+  assert.equal(page.invalid(), 1);
+  assert.equal(page.element('#veil').hidden, false, 'calibration screen shows up');
+  assert.equal(page.element('#panel').classes.has('calibrating'), true);
+  assert.match(page.text('#filter'), /자세 적응\(Pose\)/);
+  // 같은 settings가 다시 와도(재연결) 보정을 또 지우지 않는다
+  page.receive(POSE_SETTINGS);
+  assert.equal(page.invalid(), 1);
+});
+
+test('content.js cold start: unstarted calibration is refreshed with the server settings (fast order, guide text)', () => {
+  const page = loadContentScript();
+  page.receive({type: 'start', context: 1, calibration: savedCalibration('unigaze-pose-fast-v2-pose'), settings: null});
+  page.receive({...POSE_SETTINGS, calibration: {...POSE_SETTINGS.calibration, gaze_input: 'camera'}}); // 저장 보정과 다른 방식 → 새 보정
+  assert.equal(page.invalid(), 1);
+  assert.match(page.element('#guide').innerHTML, /약 10~12초/);
+  // 서버가 standard를 고르면 18단계 안내로 바뀐다
+  page.receive({...POSE_SETTINGS, calibration: {...POSE_SETTINGS.calibration, gaze_input: 'camera', mode: 'standard'}});
+  assert.match(page.element('#guide').innerHTML, /약 27초/);
+});
+
+test('content.js with settings already present at start validates the saved calibration immediately', () => {
+  const ok = loadContentScript();
+  ok.receive({type: 'start', context: 1, calibration: savedCalibration('unigaze-pose-fast-v2-pose'), settings: POSE_SETTINGS});
+  assert.equal(ok.invalid(), 0);
+  assert.equal(ok.element('#veil').hidden, true);
+  assert.match(ok.text('#filter'), /자세 적응\(Pose\)/);
+  const stale = loadContentScript();
+  stale.receive({type: 'start', context: 1, calibration: savedCalibration('unigaze-pose-fast-v2-plane'), settings: POSE_SETTINGS});
+  assert.equal(stale.invalid(), 1);
+  const moved = loadContentScript();
+  moved.receive({type: 'start', context: 1, calibration: {...savedCalibration('unigaze-pose-fast-v2-pose'), layout: '1280,720,0,0,1'}, settings: null});
+  assert.equal(moved.invalid(), 1, 'a different window layout is always invalid');
 });

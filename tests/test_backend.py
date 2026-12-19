@@ -53,6 +53,42 @@ class SocketTests(unittest.TestCase):
         self.assertTrue(closed)
         self.assertFalse(server.active)
 
+    def test_settings_forward_eyes_and_fast_calibration_fields(self):
+        class FakeTracker:
+            def read(self): return {'type': 'frame', 'valid': False, 'time': 10}
+            def close(self): pass
+        with patch.dict('sys.modules', {'backend.tracker': SimpleNamespace(Tracker=FakeTracker)}):
+            with self.client.websocket_connect('/ws', headers={'origin': 'chrome-extension://test'}) as ws:
+                ws.send_json({'token': server.TOKEN})
+                settings = ws.receive_json()
+                ws.send_json({'type': 'stop'})
+                with self.assertRaises(WebSocketDisconnect):
+                    while True: ws.receive_json()
+        self.assertEqual(settings['type'], 'settings')
+        eyes = settings['eyes']
+        for key in ('closing', 'closed', 'reopen', 'small_eye_ear', 'gaze_unblock_ms', 'yaw_compensation'):
+            self.assertIn(key, eyes)
+        self.assertGreater(eyes['closing'], eyes['closed'])  # 문턱 순서가 맞아야 gestures가 기본값으로 되돌리지 않는다
+        self.assertEqual(eyes['small_eye_ear'], .19)
+        calibration = settings['calibration']
+        for key in ('mode', 'lead_ms', 'settle_ms', 'bottom_settle_ms', 'collect_ms', 'min_collect_ms', 'min_records',
+                    'timeout_ms', 'max_error', 'smoothing', 'gaze_input', 'click_refit', 'click_samples',
+                    'click_max_px', 'click_guard'):
+            self.assertIn(key, calibration)
+        self.assertEqual((calibration['mode'], calibration['gaze_input']), ('fast', 'pose'))
+        self.assertGreater(calibration['timeout_ms'], calibration['min_collect_ms'])
+        # 예전에 보내던 값은 그대로
+        for key in ('click', 'select', 'scroll', 'keyboard', 'shortcuts', 'words'):
+            self.assertIn(key, settings)
+
+    def test_config_values_the_backend_reads_are_sane(self):
+        from backend.config import CONFIG
+        from backend.gestures import EYE_CLOSED, EYE_CLOSING, EYE_REOPEN
+        # config.toml [eyes]가 gestures의 검사를 통과해 기본값이 아닌 설정값으로 쓰인다
+        self.assertEqual((EYE_CLOSING, EYE_CLOSED, EYE_REOPEN),
+                         (CONFIG['eyes']['closing'], CONFIG['eyes']['closed'], CONFIG['eyes']['reopen']))
+        self.assertEqual(CONFIG['camera_intrinsics'], 'auto')
+
     def test_my_words_skip_comments_blanks_and_duplicates(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'my_words.txt'
