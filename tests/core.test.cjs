@@ -740,17 +740,19 @@ function loadContentScript() {
   let listener = null;
   const elements = new Map();
   const makeElement = () => {
-    const classes = new Set();
-    const target = {hidden: false, style: {}, textContent: '', innerHTML: '', classes};
+    const classes = new Set(), animations = [], attrs = {};
+    const target = {hidden: false, style: {}, textContent: '', innerHTML: '', classes, animations, attrs};
     const classList = {toggle: (name, on) => { if (on === undefined ? !classes.has(name) : on) classes.add(name); else classes.delete(name); }, add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name)};
     return new Proxy(target, {
       get(t, key) {
         if (key in t) return t[key];
         if (key === 'classList') return classList;
+        if (key === 'animate') return (frames, options) => { animations.push({frames, options}); };
+        if (key === 'setAttribute') return (name, value) => { attrs[name] = value; };
         if (key === 'querySelectorAll') return () => [];
         if (key === 'getBoundingClientRect') return () => ({x: 0, y: 0, width: 0, height: 0});
         if (typeof key === 'symbol' || key === 'then') return undefined;
-        return () => undefined; // animate·addEventListener·append·remove 같은 호출은 아무 일도 하지 않는다
+        return () => undefined; // addEventListener·append·remove 같은 호출은 아무 일도 하지 않는다
       },
       set(t, key, value) { t[key] = value; return true; },
     });
@@ -837,4 +839,47 @@ test('content.js with settings already present at start validates the saved cali
   const moved = loadContentScript();
   moved.receive({type: 'start', context: 1, calibration: {...savedCalibration('unigaze-pose-fast-v2-pose'), layout: '1280,720,0,0,1'}, settings: null});
   assert.equal(moved.invalid(), 1, 'a different window layout is always invalid');
+});
+
+test('content.js fast calibration glides the dot between adjacent points and updates/hides the path arrow', () => {
+  const page = loadContentScript();
+  const origNow = performance.now.bind(performance);
+  let clock = 1000;
+  performance.now = () => clock;
+  try {
+    page.receive({type: 'start', context: 1, calibration: null, settings: POSE_SETTINGS});
+    const dot = page.element('#dot'), pathEl = page.element('#path'), line = page.element('#pathLine');
+    // step 0: 가운데(4, 0.5, 0.5) → 다음 점 위쪽 가운데(1, 0.5, 0.1)
+    assert.equal(pathEl.hidden, false);
+    assert.equal(dot.style.left, '50vw');
+    assert.equal(dot.style.top, '50vh');
+    assert.equal(line.attrs.x1, '960.0');
+    assert.ok(Number(line.attrs.y2) < Number(line.attrs.y1), 'arrow points upward from center to top-middle');
+    const step0Anim = dot.animations.length;
+    const frameAt = (t, gaze = [0.05, -0.05]) => {
+      clock = t;
+      page.receive({type: 'frame', context: 1, valid: true, eyesReady: true, closing: false, closed: false, time: t, captureAgeMs: 0, gaze, gazeNormalized: gaze, gazeEyePlane: [0, 0]});
+    };
+    // 첫 시선 프레임(lead_ms + settle_ms 대기 통과 후 shownAt 시작)
+    frameAt(1800);
+    // step 0 → step 9까지 차례로 넘겨 모든 이동과 마지막 숨김 확인
+    for (let step = 0; step < 10; step++) {
+      // 점마다 timeout_ms(1800) 넘게 보내면 확실히 다음 점으로 넘어간다
+      const targetAt = clock + 1900;
+      frameAt(targetAt, [0.01 * step, -0.01 * step]);
+      if (step === 0) {
+        assert.ok(dot.animations.length > step0Anim, 'step 1 should trigger glideDot animation');
+        const glide = dot.animations.at(-1);
+        assert.equal(glide.frames.length, 3);
+        assert.match(glide.frames[0].transform, /40vh/, 'glides from center (50vh) up to top-middle (10vh)');
+        assert.ok(glide.options.duration >= 240 && glide.options.duration <= 340);
+      }
+      if (step === 8) {
+        assert.equal(pathEl.hidden, true, 'last point hides the next-point arrow');
+        assert.equal(page.element('#next').hidden, true, 'last point hides the next-point ring');
+      }
+    }
+  } finally {
+    performance.now = origNow;
+  }
 });

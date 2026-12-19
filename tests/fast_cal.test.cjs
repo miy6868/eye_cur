@@ -38,13 +38,29 @@ function rodrigues(axis, angle) {
     t * x * z - s * y, t * y * z + s * x, t * z * z + c];
 }
 
-test('상수: 순서는 가운데로 시작해 가운데로 끝나는 10단계, 기본값은 명세와 같다', () => {
-  assert.deepEqual(FAST_CALIBRATION_ORDER, [4, 0, 1, 2, 3, 5, 6, 7, 8, 4]);
+test('상수: 순서는 가운데에서 위→시계방향 외곽 한 바퀴→가운데로 끝나는 10단계, 기본값은 명세와 같다', () => {
+  assert.deepEqual(FAST_CALIBRATION_ORDER, [4, 1, 2, 3, 8, 7, 6, 5, 0, 4]);
   assert.equal(FAST_CALIBRATION_ORDER[0], FAST_CALIBRATION_ORDER[9]);
   assert.deepEqual(new Set(FAST_CALIBRATION_ORDER), new Set([0, 1, 2, 3, 4, 5, 6, 7, 8]));
   assert.deepEqual(FAST_CAL_DEFAULTS, {lead_ms: 350, settle_ms: 380, bottom_settle_ms: 500, collect_ms: 720, min_collect_ms: 520, min_records: 6, lock_records: 6, timeout_ms: 1800, lock_mad_rad: 0.025, lock_mad_mm: 24});
   assert.equal(globalThis.GazeFastCal, FastCal);
   assert.deepEqual(Object.keys(FastCal).sort(), ['FAST_CALIBRATION_ORDER', 'FAST_CAL_DEFAULTS', 'PointCollector', 'cancelLinearDrift', 'fastCalibrationProgress', 'robustPointSummary']);
+});
+
+test('빠른 보정 경로는 가운데를 건너뛰지 않고 외곽을 인접한 점으로 한 바퀴 돈다', () => {
+  const {CALIBRATION_POINTS} = require('../extension/core.js');
+  const perimeter = FAST_CALIBRATION_ORDER.slice(1, 9);
+  for (let i = 0; i < perimeter.length - 1; i++) {
+    const a = CALIBRATION_POINTS[perimeter[i]], b = CALIBRATION_POINTS[perimeter[i + 1]];
+    const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    assert.ok(dist <= 0.41, `외곽 ${perimeter[i]}→${perimeter[i + 1]} 거리가 너무 큼: ${dist.toFixed(3)}`);
+  }
+  assert.ok(!perimeter.includes(4), '외곽 순회 중 가운데점을 다시 거치거나 건너뛰지 않는다');
+  // 시계방향 확인: 1(상중)→2(우상)→3(우중)→8(우하)→7(하중)→6(좌하)→5(좌중)→0(좌상)
+  const cross = (a, b) => (a[0] - 0.5) * (b[1] - 0.5) - (a[1] - 0.5) * (b[0] - 0.5);
+  for (let i = 0; i < perimeter.length - 1; i++) {
+    assert.ok(cross(CALIBRATION_POINTS[perimeter[i]], CALIBRATION_POINTS[perimeter[i + 1]]) > 0, `시계방향이어야 함: ${perimeter[i]}→${perimeter[i + 1]}`);
+  }
 });
 
 test('전형적인 10단계 합성 보정(lead 포함, 9~10Hz 프레임)이 12초 안에 끝난다', () => {

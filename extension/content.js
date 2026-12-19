@@ -140,8 +140,8 @@
   // 화면 위 실제 크기로 적는다(사이트마다 다른 페이지 확대에 흔들리지 않게). 비교는 core.js sameLayout
   function geometry() { return [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio), screenX, screenY, visualViewport?.scale || 1].join(','); }
   // 보정 화면 안내 글: 빠른 보정이면 10점 안내, 아니면 18단계 안내
-  const guideHtml = fast => fast ? '고개를 편하게 두세요 · 초록 점을 바라보세요 · 약 10~12초<br>회색 점선 원은 다음 점 자리입니다 · 시선이 안정되면 바로 넘어갑니다'
-    : '머리를 고정하고 초록 점을 바라보세요. 점이 작아지면 가운데를 봅니다.<br>회색 점선 원은 다음 점 자리입니다 · 9개 점을 앞으로 한 번, 거꾸로 한 번 · 약 27초';
+  const guideHtml = fast => fast ? '고개를 편하게 두고 움직이는 초록 점을 따라 보세요 · 약 10~12초<br>점선 화살표가 다음 자리입니다 · 시선이 안정되면 바로 이동합니다'
+    : '머리를 고정하고 초록 점을 바라보세요. 점이 작아지면 가운데를 봅니다.<br>점선 화살표가 다음 자리입니다 · 9개 점을 앞으로 한 번, 거꾸로 한 번 · 약 27초';
   // step: 몇 번째 단계인지(빠른 보정 0~9, 18단계 0~17), order: 단계마다 볼 점 번호, records: 지금 점에서 모은 기록, log: 서버에 남길 모든 기록,
   // steps: 단계마다 이상치를 거른 요약(robustPointSummary), collector: 빠른 보정에서 지금 점의 PointCollector
   function newCalibration() {
@@ -250,7 +250,7 @@
       #overlay .on{background:#176cff}
       .empty{border-radius:2vh;background:#ffffff08}
       </style>
-      <div id="veil"><div id="guide">${guideHtml(calibration?.fast)}</div><div id="progress"><div></div></div><div id="next"></div><div id="dot"></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
+      <div id="veil"><div id="guide">${guideHtml(calibration?.fast)}</div><div id="progress"><div></div></div><svg id="path" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none" hidden><defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#9ca3af"/></marker></defs><line id="pathLine" stroke="#9ca3af" stroke-width="2.5" stroke-dasharray="7 6" stroke-linecap="round" marker-end="url(#arrow)"/></svg><div id="next"></div><div id="dot"></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
       <div id="overlay" hidden></div>
       <div id="raw" hidden></div><div id="cursor" hidden></div><div id="target" hidden></div><div id="timer" hidden><div id="ring"></div><div id="timerLabel"></div></div>
       <div id="panel"><span id="eyes">눈 상태 준비 중</span><span id="mouth"></span><span id="quality"></span><span id="drift"></span><span id="filter"></span><span id="jitter"></span><span id="head"></span><span id="perf"></span><span id="status"></span><span id="eyesize"></span><canvas id="graph" width="200" height="50"></canvas></div>`;
@@ -277,10 +277,24 @@
   function shrinkDot() {
     shadow.querySelector('#dot').animate([{transform: 'translate(-50%,-50%) scale(3)'}, {transform: 'translate(-50%,-50%) scale(1)'}], calibrationTiming().settle_ms);
   }
+  // 이전 점에서 새 점으로 초록 점을 부드럽게 이동시킨다: 시선이 끊기지 않고 다음 자리를 예측해 따라가게 한다.
+  // 표본 수집이 시작되는 minSettle보다 조금 먼저 도착해 scale(1)로 가라앉으므로 따라 보기(pursuit) 잔여가 섞이지 않는다
+  function glideDot([px, py], [x, y]) {
+    const dx = (px - x) * 100, dy = (py - y) * 100;
+    const minSettle = calibration.fast && calibration.collector ? calibration.collector.minSettle : calibrationTiming().settle_ms;
+    const moveMs = Math.min(340, Math.max(240, minSettle - 40));
+    shadow.querySelector('#dot').animate([
+      {transform: `translate(calc(-50% + ${dx}vw), calc(-50% + ${dy}vh)) scale(1.2)`},
+      {transform: 'translate(-50%, -50%) scale(1.45)', offset: 0.68},
+      {transform: 'translate(-50%, -50%) scale(1)'},
+    ], {duration: moveMs, easing: 'cubic-bezier(0.16, 1, 0.3, 1)'});
+  }
   function showPoint(now) {
     calibration.shownAt = now;
     calibration.records = [];
-    const [x, y] = CALIBRATION_POINTS[calibration.order[calibration.step]];
+    const currentIndex = calibration.order[calibration.step];
+    const [x, y] = CALIBRATION_POINTS[currentIndex];
+    const prevIndex = calibration.step > 0 ? calibration.order[calibration.step - 1] : null;
     const dot = shadow.querySelector('#dot');
     dot.style.left = `${x * 100}vw`; dot.style.top = `${y * 100}vh`;
     dot.classList.remove('collecting', 'locked');
@@ -289,14 +303,29 @@
       calibration.collector = new PointCollector([x, y], fastTiming(), {kind: collectorKind()});
       calibration.records = calibration.collector.records;
     }
-    shrinkDot();
-    // 다음 점 자리를 회색 점선 원으로 미리 보여 준다: 처음 쓰는 사용자도 점이 어디로 갈지 안다
-    // 같은 점을 한 번 더 볼 때(바퀴가 바뀔 때)는 원이 지금 점을 둘러싸서 "그대로 보라"는 뜻이 된다
+    if (prevIndex !== null && prevIndex !== currentIndex) glideDot(CALIBRATION_POINTS[prevIndex], [x, y]);
+    else shrinkDot();
+    // 다음 점 자리를 회색 점선 원으로, 이동 방향을 점선 화살표로 미리 보여 준다: 처음 쓰는 사용자도 점이 어디로 갈지 안다
+    // 같은 점을 한 번 더 볼 때(18단계 바퀴가 바뀔 때)는 원이 지금 점을 둘러싸서 "그대로 보라"는 뜻이 되고 화살표는 숨긴다
     const next = calibration.order[calibration.step + 1];
     const ring = shadow.querySelector('#next');
+    const pathEl = shadow.querySelector('#path');
     ring.hidden = next === undefined; // 마지막 점에서는 다음이 없다
-    if (next === undefined) return;
-    ring.style.left = `${CALIBRATION_POINTS[next][0] * 100}vw`; ring.style.top = `${CALIBRATION_POINTS[next][1] * 100}vh`;
+    if (next === undefined) { pathEl.hidden = true; return; }
+    const [nx, ny] = CALIBRATION_POINTS[next];
+    ring.style.left = `${nx * 100}vw`; ring.style.top = `${ny * 100}vh`;
+    if (next === currentIndex) { pathEl.hidden = true; return; }
+    const x1 = x * innerWidth, y1 = y * innerHeight, x2 = nx * innerWidth, y2 = ny * innerHeight;
+    const dist = Math.hypot(x2 - x1, y2 - y1);
+    const startPad = 20, endPad = 28;
+    if (dist <= startPad + endPad + 4) { pathEl.hidden = true; return; }
+    const ux = (x2 - x1) / dist, uy = (y2 - y1) / dist;
+    const line = shadow.querySelector('#pathLine');
+    line.setAttribute('x1', (x1 + ux * startPad).toFixed(1));
+    line.setAttribute('y1', (y1 + uy * startPad).toFixed(1));
+    line.setAttribute('x2', (x2 - ux * endPad).toFixed(1));
+    line.setAttribute('y2', (y2 - uy * endPad).toFixed(1));
+    pathEl.hidden = false;
   }
   function calibrate(frame, now) {
     const timing = calibrationTiming(), order = calibration.order;
@@ -441,6 +470,8 @@
       const message = `점 오차 약 ${pixelRms}px로 기준보다 큽니다. 그래도 사용하거나 다시 보정하세요.`;
       shadow.querySelector('#guide').textContent = message;
       shadow.querySelector('#dot').hidden = true;
+      shadow.querySelector('#next').hidden = true;
+      shadow.querySelector('#path').hidden = true;
       shadow.querySelector('#progress').hidden = true;
       shadow.querySelector('#choices').hidden = false;
       status(message);
@@ -466,6 +497,7 @@
     shadow.querySelector('#guide').textContent = message;
     shadow.querySelector('#dot').hidden = true;
     shadow.querySelector('#next').hidden = true;
+    shadow.querySelector('#path').hidden = true;
     shadow.querySelector('#progress').hidden = true;
     // 실패 화면에서 바로 다시 할 수 있게 다시 보정 버튼만 보여 준다
     shadow.querySelector('#choices').hidden = false;
