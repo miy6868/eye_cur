@@ -524,8 +524,8 @@ test('OneEuroFilter smooths small jitter but follows a fast move', () => {
   assert.deepEqual(filter.update([3, 4]), [3, 4]);
 });
 
-test('filter list starts at the fixation filter and every entry can be made', () => {
-  assert.equal(FILTERS[DEFAULT_FILTER].name, '응시 고정(120px)');
+test('filter list starts at One Euro and every entry can be made', () => {
+  assert.equal(FILTERS[DEFAULT_FILTER].name, 'One Euro');
   for (const choice of FILTERS) { const f = choice.create(); if (f) assert.equal(f.update([1, 2], 0).length, 2); }
 });
 
@@ -671,7 +671,7 @@ test('FILTERS ends with the pose adaptive filter and keeps the earlier indices',
   assert.equal(FILTERS.length, 9);
   assert.ok(last.create() instanceof PoseFilterMod.PoseAdaptiveFilter);
   assert.deepEqual(FILTERS.slice(0, 8).map(f => f.name), ['끔', '이동평균 강(10)', '지수평균 강(0.2)', '이동평균 최강(20)', '지수평균 최강(0.1)', '응시 고정(120px)', '응시 고정 가중(120px)', 'One Euro']);
-  assert.equal(DEFAULT_FILTER, 5);
+  assert.equal(DEFAULT_FILTER, 7);
   // 세 번째 인자(meta)를 받아도 되고, 시선 점 둘을 낸다
   const f = last.create();
   f.update([100, 100], 0, {confidence: .9, headYaw: 1, headPitch: 2, headRoll: 0});

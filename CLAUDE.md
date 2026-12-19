@@ -55,7 +55,7 @@
 | `extension/core.js` | DOM 없는 순수 계산(보정 회귀, 클릭 판정, 필터, 대상 선택, 추천 등)과 보조 모듈 연결. Node 테스트도 같은 파일을 `require`한다. `SETTINGS`는 서버 값이 오기 전·테스트용 기본값 |
 | `extension/pose_model.js` | 3D 물리 자세 불변 보정 모델: 정규화 공간 카파·이득·기울어진 화면 평면·깊이 배율·머리 누설·눈꺼풀 보정을 변수 투영 LM과 표본 분산에 연동된 사전분포로 맞춘다. 클릭 기반 자세 온라인 적응과 PnP 단일 프레임 튐을 누르는 안정기도 있다 |
 | `extension/fast_cal.js` | 10단계 중앙 앵커 빠른 보정: 시선이 안정되면 조기 잠금, 아래 줄 눈꺼풀 대기, MAD 이상치 제거, SO(3) 회전 요약, 선형 드리프트 상쇄 |
-| `extension/pose_filter.js` | 1프레임 스파이크 차단 + 신뢰도·머리 회전 속도에 따라 차단주파수가 바뀌는 적응형 One-Euro 커서 필터 |
+| `extension/pose_filter.js` | 시선 고정·보류·데드존 없는 연속 One Euro 커서 필터(신뢰도 완화·머리 회전 속도에 따른 차단주파수 부스트) |
 | `extension/small_eye.js` | 작은 눈 적응 범위 판별, 지연(디바운스) 경고, 프레임 신뢰도, 눈꺼풀 피치 보정 도우미 |
 | `extension/dom.js` | DOM 도우미(후보 수집, 가려짐 검사, 클릭 이벤트, 글자 입력, 스크롤 상자 찾기). 글자는 execCommand로 넣어야 React·contenteditable 편집기도 받아들인다. 후보 영역은 블록 상자 전체, 인라인 링크만 글자 줄(링크를 글자 줄로만 재면 카드·목차가 빠졌다). 선택자 밖의 JS 전용 버튼은 시선 주변 `cursor: pointer`로 찾는다 |
 | `extension/frame.js` | 맨 위가 아닌 프레임에서만 동작. 워커가 중계한 `frameCollect`/`frameClick`에만 답한다 |

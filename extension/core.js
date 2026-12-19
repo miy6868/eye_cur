@@ -434,7 +434,7 @@
     {name: '응시 고정 가중(120px)', create: () => new FixationFilter(120, 3, 15, true)},
     {name: 'One Euro', create: () => new OneEuroFilter()},
   ];
-  const DEFAULT_FILTER = 5; // 응시 고정으로 시작
+  const DEFAULT_FILTER = 7; // 시선 고정 없는 연속 One Euro로 시작
   // 자세 적응 필터는 맨 끝에 붙인다: 앞 인덱스와 DEFAULT_FILTER가 그대로여야 한다
   const POSE_FILTER_NAME = '자세 적응(Pose)';
   // 점들이 평균 위치에서 얼마나 흩어져 있는지(표준편차, px). 필터 전/후 떨림 비교에 쓴다
