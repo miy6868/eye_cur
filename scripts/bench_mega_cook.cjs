@@ -391,15 +391,15 @@ function oldCalibration(user) {
   const nominal = cal.lead_ms + core.CALIBRATION_ORDER.length * (cal.settle_ms + cal.collect_ms);
   return {points, records, durationMs: nominal};
 }
-// 빠른 보정: fast_cal.js PointCollector가 점마다 일찍 잠글 때까지 모으고, robustPointSummary → cancelLinearDrift
+// 빠른 보정: fast_cal.js PointCollector가 점마다 일찍 잠글 때까지 모으고, robustPointSummary → 가장 안 맞은 점 다시 보기(pickRevisits·mergeVisits)
 function fastCalibration(user, fast, pointsOnly = false) {
   const cal = {...fast.FAST_CAL_DEFAULTS};
   const order = fast.FAST_CALIBRATION_ORDER;
   const gap = 1000 / CAL_FPS;
   let clock = cal.lead_ms;
-  const summaries = [];
-  order.forEach((point, step) => {
-    const target = core.CALIBRATION_POINTS[point];
+  const targets = core.CALIBRATION_POINTS, visits = targets.map(() => []);
+  const visit = point => {
+    const target = targets[point];
     const collector = new fast.PointCollector(target, cal, {kind: 'plane'});
     let time = 0;
     for (; time <= cal.timeout_ms + gap; time += gap * uniform(.85, 1.15)) {
@@ -407,15 +407,14 @@ function fastCalibration(user, fast, pointsOnly = false) {
       if (isVec(frame.gazePlane)) collector.add({...frame, gaze: frame.gazePlane, time});
       if (collector.status(time).done) break;
     }
-    const summary = fast.robustPointSummary(collector.records);
-    summaries.push(summary ? {...summary, target, point, step} : null);
+    visits[point].push(collector.records);
     clock += time + cal.move_ms; // 점이 다음 자리로 움직이는 시간
-  });
-  const corrected = fast.cancelLinearDrift(summaries, order);
-  // 기존 회귀(core.fitPoints)에 넣을 점: 같은 점이 두 번(가운데 앵커)이면 두 값을 함께 둔다
-  const points = core.CALIBRATION_POINTS.map(target => ({target, medians: []}));
-  corrected.forEach((s, i) => { if (s && isVec(s.gaze)) points[order[i]].medians.push(s.gaze); });
-  return {points, steps: corrected.filter(Boolean), durationMs: clock};
+  };
+  order.forEach(visit);
+  fast.pickRevisits(fast.mergeVisits(visits, targets), targets, cal, order.at(-1)).forEach(visit);
+  const merged = fast.mergeVisits(visits, targets);
+  const points = targets.map((target, i) => ({target, medians: merged[i] ? [merged[i].gaze] : []}));
+  return {points, steps: merged.map((s, point) => s && {...s, target: targets[point], point, step: point}).filter(Boolean), durationMs: clock};
 }
 function safeFit(points) {
   try { return core.fitPoints(points); } catch { return null; }
@@ -619,7 +618,7 @@ function runBenchmark({users = 20, seed = 20260101, say = () => {}} = {}) {
   if (adapter?.stats?.clicks) notes.push(`- pose_model.refitPoseWithClicks: 장면 ${adapter.stats.clicks}번 중 ${adapter.stats.accepted}번 받아들임(${fmt(adapter.stats.accepted / adapter.stats.clicks * 100, 0)}%). 거절되면 9점 모델로 돌아간다.`);
   if (adapter?.notes.length) notes.push(...[...new Set(adapter.notes)].slice(0, 4).map(n => `- 클릭 적응 시도 실패: ${n}`));
   notes.push(core.predictFrame ? `- GazeCore.predictFrame 감지됨: 기준 예측에 사용(성공 ${baselineStats.predictFrame}번, 못 쓰면 core.predict(gazePlane)로 대체 ${baselineStats.plane}번).` : '- GazeCore.predictFrame 없음: 기준 예측은 core.predict(gazePlane)을 쓴다.');
-  notes.push('- gazeEyePlane(눈 중심 교점)은 모든 프레임에 실리며 빠른 보정 드리프트 제거(cancelLinearDrift)와 자세 모델 입력에 그대로 전달된다. 기준 방식은 얼굴 중심 교점(gazePlane)만 쓴다.');
+  notes.push('- gazeEyePlane(눈 중심 교점)은 모든 프레임에 실리며 자세 모델 입력에 그대로 전달된다. 기준 방식은 얼굴 중심 교점(gazePlane)만 쓴다.');
   if (pending.length) notes.push('- 대기 열은 해당 Wave 1 모듈이 생기면 같은 명령으로 자동 채워진다.');
   if (notes.length) say(`### 상태 메모\n\n${notes.join('\n')}\n`);
   say(`(시뮬레이션 ${fmt(elapsed / 1000, 1)}초)\n`);

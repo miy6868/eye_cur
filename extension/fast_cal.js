@@ -3,35 +3,38 @@
   // 한 바퀴 9점 보정(mode = "fast") 순수 계산 모음. DOM 없이 동작해서 Node 테스트도 같은 파일을 require한다.
   // 기록 형식은 core.js gazeRecord와 같다: {gaze: [x, y], time: 점이 도착한 뒤 촬영까지(ms), ...선택 필드}
 
-  // 점 순서: 왼쪽 위에서 시작해 ㄹ자로 오른쪽 아래까지(core.js CALIBRATION_POINTS가 이미 이 순서다). 화면에 1~9번으로 적혀 있어
-  // 점이 어디로 갈지 처음부터 보이고, 늘 바로 옆 점으로만 움직인다
-  const FAST_CALIBRATION_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  // 점 순서: 가운데에서 시작해 위로 올라간 뒤 시계방향으로 한 바퀴(번호는 core.js CALIBRATION_POINTS). 늘 바로 옆 점으로만 움직인다.
+  // 가운데에서 시작하면 안내 글을 읽던 자리에서 그대로 시작할 수 있다. 9점 뒤에는 많이 안 맞은 점만 다시 본다(pickRevisits)
+  const FAST_CALIBRATION_ORDER = [4, 1, 2, 3, 8, 7, 6, 5, 0];
   // 기본값(ms 단위). 실제 설정이 오면 PointCollector가 덮어쓴다. 시간은 모두 점이 도착한 때부터 잰다(move_ms·lead_ms는 content.js가 쓴다)
-  // lead_ms: 보정 화면을 켜고 시작하기까지 최소 시간(안내를 읽는 시간) / move_ms: 점이 다음 자리로 움직이는 시간
+  // lead_ms: 보정 화면을 켜고 시작하기까지 최소 시간(안내 한 줄을 읽는 시간) / move_ms: 점이 다음 자리로 움직이는 시간
   // settle_ms: 점이 도착한 뒤 눈이 가라앉을 때까지 버리는 시간 / bottom_settle_ms: 맨 아랫줄(target[1] >= 0.75)의 같은 시간
   // collect_ms: 최대 모으는 시간 / min_collect_ms: 일찍 잠글 수 있는 최소 모으는 시간. 둘을 같게 둬서 점마다 머무는 시간이 일정하다
   // min_records: 시간이 다 찼을 때 필요한 최소 기록 수 / lock_records: 안정 판정에 보는 최근 기록 수
-  // timeout_ms: 눈을 감는 등으로 기록이 모자라도 이 시간이 지나면 넘어간다
+  // timeout_ms: 기록이 min_records보다 모자라도 이 시간이 지나면 넘어간다(그래도 MIN_USABLE개는 있어야 한다)
+  // revisit_points: 9점을 본 뒤 다시 볼 점의 최대 수 / revisit_error: 나머지 점으로 맞힌 자리와 이만큼(화면 비율) 넘게 다른 점만 다시 본다
   // lock_mad_rad / lock_mad_mm: 안정 판정 문턱(각도 rad, 평면 mm). 최근 기록의 MAD 분산이 이보다 작으면 잠근다
   const FAST_CAL_DEFAULTS = {
     lead_ms: 2500,
-    move_ms: 1000,
-    settle_ms: 700,
-    bottom_settle_ms: 700,
-    collect_ms: 800,
-    min_collect_ms: 800,
+    move_ms: 800,
+    settle_ms: 500,
+    bottom_settle_ms: 800,
+    collect_ms: 1000,
+    min_collect_ms: 1000,
     min_records: 6,
     lock_records: 6,
     timeout_ms: 3000,
+    revisit_points: 3,
+    revisit_error: 0.12,
     lock_mad_rad: 0.025,
     lock_mad_mm: 24,
   };
+  // 시간이 넘어도 기록이 이보다 적으면 다음 점으로 가지 않는다: 얼굴이 안 보이는 동안 점만 지나가 버리면 보정이 통째로 실패한다
+  const MIN_USABLE = 3;
   // 값 크기로 단위를 가른다: 최대 절댓값이 이보다 크면 mm 평면 값, 아니면 rad 각도(시선 각도는 항상 2 rad보다 작다)
   const MM_MAGNITUDE = 2.0;
   // 이 필드들은 같은 [x, y](또는 3차원) 벡터라서 점마다 성분별 중앙값을 낸다
   const VECTOR_FIELDS = ['gazeNormalized', 'gazeCamera', 'gazePlane', 'gazeEyePlane', 'head', 'eyeCenter', 'faceCenter'];
-  // 흐름 제거 대상: 점 사이를 이어 붙여도 되는 시선 입력들
-  const DRIFT_FIELDS = ['gaze', 'gazeNormalized', 'gazeCamera', 'gazePlane', 'gazeEyePlane'];
   // lidToIris는 아래 robustPointSummary에서 배열([왼쪽, 오른쪽])도 받는다
   const SCALAR_FIELDS = ['openness', 'lidToIris', 'ear'];
 
@@ -98,8 +101,8 @@
       if (elapsedMs >= this.minSettle + this.cal.min_collect_ms && count >= this.cal.lock_records && stable) return {phase: 'locked', done: true, stability, count};
       // 끝까지 모으기: 안정되지 않아도 모으는 시간이 다 찼고 기록이 충분하면 넘어간다
       if (elapsedMs >= this.minSettle + this.cal.collect_ms && count >= this.cal.min_records) return {phase: 'collecting', done: true, stability, count};
-      // 시간 초과: 눈을 감아 기록이 모자라도 더는 기다리지 않는다(기록이 없으면 호출한 쪽이 이 점을 건너뛴다)
-      if (elapsedMs >= this.cal.timeout_ms) return {phase: 'timeout', done: true, stability, count};
+      // 시간 초과: 눈을 감아 기록이 모자라도 더는 기다리지 않는다. 쓸 기록이 거의 없으면 얼굴이 다시 보일 때까지 이 점에서 기다린다
+      if (elapsedMs >= this.cal.timeout_ms && count >= MIN_USABLE) return {phase: 'timeout', done: true, stability, count};
       return {phase: 'collecting', done: false, stability, count};
     }
   }
@@ -219,41 +222,71 @@
     return summary;
   }
 
-  // 흐름 제거 문턱: 처음·끝 가운데 점의 차이가 deadzone보다 작으면 잡음으로 보고 건드리지 않고, full보다 크면 진짜 흐름으로 보고 온전히 걷어낸다.
-  // 둘 사이는 smoothstep으로 부드럽게 이어서 문턱 근처에서 보정값이 튀지 않게 한다. 단위: rad 각도 / mm 평면
-  const DRIFT_DEADZONE = {rad: 0.012, mm: 12};
-  const DRIFT_FULL = {rad: 0.03, mm: 30};
-  // 선형 흐름 제거. stepSummaries[i]는 order[i]번째 단계의 robustPointSummary 결과(없으면 null).
-  // 처음과 끝 단계가 같은 점인 순서에서만 쓴다(기본 1~9번 순서는 아니라서 복사본만 돌려준다). 두 값의 차이 delta = 끝 − 처음 이 그사이 쌓인 흐름이다.
-  //   rate = delta / (N − 1)                         (단계당 흐름)
-  //   v_i' = v_i − shrink × (i − (N − 1) / 2) × rate (가운데 단계를 기준으로 한 선형 보정)
-  // 가운데 기준(centered)이라 보정값의 평균이 0이어서 전체 위치는 그대로 두고 기울기만 바로잡는다.
-  // shrink(0~1) = smoothstep((|delta| − deadzone) / (full − deadzone)): 잡음뿐인 데이터(|delta| ≤ deadzone)는 0이라 그대로,
-  // 큰 흐름(|delta| ≥ full)은 1이라 온전히 걷어낸다. gaze·gazeNormalized·gazeCamera·gazePlane·gazeEyePlane 중 두 앵커에 모두 있는 필드마다 따로 계산한다.
-  // 입력 배열과 요약 객체는 건드리지 않고 새 배열을 돌려준다. 조건이 안 맞으면 복사본만 돌려준다
-  function cancelLinearDrift(stepSummaries, order = FAST_CALIBRATION_ORDER) {
-    const copy = Array.isArray(stepSummaries) ? stepSummaries.map(s => (s && typeof s === 'object' ? {...s} : s)) : [];
-    const n = Array.isArray(order) ? order.length : 0;
-    if (copy.length !== n || n < 2 || order[0] !== order[n - 1]) return copy;
-    const first = copy[0], last = copy[n - 1];
-    if (!first || !last || !validGaze(first.gaze) || !validGaze(last.gaze)) return copy;
-    for (const name of DRIFT_FIELDS) {
-      const a = first[name], b = last[name];
-      if (!isVec(a) || !isVec(b, a.length)) continue;
-      const delta = b.map((v, k) => v - a[k]);
-      const unit = unitOf('auto', [a, b]);
-      const t = clamp((Math.hypot(...delta) - DRIFT_DEADZONE[unit]) / (DRIFT_FULL[unit] - DRIFT_DEADZONE[unit]), 0, 1);
-      const shrink = t * t * (3 - 2 * t);
-      if (shrink === 0) continue;
-      const rate = delta.map(v => v / (n - 1));
-      copy.forEach((summary, i) => {
-        if (!summary || !isVec(summary[name], a.length)) return;
-        summary[name] = summary[name].map((v, k) => v - shrink * (i - (n - 1) / 2) * rate[k]);
-      });
+  // ── 다시 볼 점 고르기 ──
+  // 처음 쓰는 사람은 한두 점에서 딴 데를 보거나 늦게 따라온다. 그 점 하나가 회귀 전체를 틀어지게 하므로,
+  // 9점을 본 뒤 나머지 점으로 맞힌 자리와 많이 다른 점만 한 번씩 더 보여 준다. 제대로 본 점까지 다시 보면 그사이 밀린 시선 값이 섞여 오히려 조금 나빠졌다. 그 사람 자신의 자료만 쓴다(사람마다 다른 값을 미리 넣지 않는다).
+  // samples: [{gaze: [x, y], target: [tx, ty]}]. 반환: 화면 비율 위치 예측 함수, 풀 수 없으면 null
+  function affineMap(samples) {
+    const n = samples.length;
+    if (n < 3) return null;
+    const mean = values => values.reduce((sum, v) => sum + v, 0) / n;
+    const g = [0, 1].map(k => mean(samples.map(s => s.gaze[k]))), t = [0, 1].map(k => mean(samples.map(s => s.target[k])));
+    let xx = 0, xy = 0, yy = 0;
+    const cross = [[0, 0], [0, 0]];
+    for (const s of samples) {
+      const dx = s.gaze[0] - g[0], dy = s.gaze[1] - g[1];
+      xx += dx * dx; xy += dx * dy; yy += dy * dy;
+      for (const k of [0, 1]) { const d = s.target[k] - t[k]; cross[k][0] += dx * d; cross[k][1] += dy * d; }
     }
-    return copy;
+    const det = xx * yy - xy * xy;
+    if (!(det > 1e-9 * xx * yy)) return null; // 시선이 거의 안 변했거나 한 줄로만 변했다
+    const w = cross.map(([a, b]) => [(a * yy - b * xy) / det, (b * xx - a * xy) / det]);
+    return ([x, y]) => w.map(([a, b], k) => t[k] + a * (x - g[0]) + b * (y - g[1]));
+  }
+  const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  // 점마다 그 점을 빼고 맞춘 회귀로 그 점을 맞혀 본 오차(화면 비율). 표본이 없는 점은 Infinity(가장 먼저 다시 본다)
+  function pointErrors(summaries, targets) {
+    const samples = targets.map((target, i) => (validGaze(summaries[i]?.gaze) ? {gaze: summaries[i].gaze, target} : null));
+    return samples.map((sample, i) => {
+      if (!sample) return Infinity;
+      const map = affineMap(samples.filter((s, j) => s && j !== i));
+      return map ? gap(map(sample.gaze), sample.target) : 0;
+    });
+  }
+  // 오차가 cal.revisit_error를 넘는 점을 큰 것부터 cal.revisit_points개까지 골라 last(지금 점이 있는 자리)에서 가까운 순으로 잇는다. 방금 본 점은 되도록 뒤로 미룬다
+  function pickRevisits(summaries, targets, cal, last) {
+    const {revisit_points: count, revisit_error: limit} = {...FAST_CAL_DEFAULTS, ...cal};
+    const errors = pointErrors(summaries, targets);
+    const left = targets.map((_, i) => i).filter(i => errors[i] > limit).sort((a, b) => (errors[a] === errors[b] ? a - b : errors[b] - errors[a])).slice(0, Math.max(0, count));
+    const path = [];
+    let at = last;
+    while (left.length) {
+      const cost = i => (i === at ? 10 : at === undefined ? 0 : gap(targets[i], targets[at]));
+      left.sort((a, b) => cost(a) - cost(b));
+      at = left.shift();
+      path.push(at);
+    }
+    return path;
+  }
+  // 두 번 본 값이 화면에서 이만큼(비율) 넘게 다르면 한 번은 딴 데를 본 것으로 본다. 정상 기록의 두 번 차이는 보통 0.08 안쪽이다
+  const VISIT_DISAGREE = .15;
+  // visits: 점마다 [한 번 본 기록 배열, ...]. 반환: 점마다 요약 하나(쓸 기록이 없는 점은 null).
+  // 두 번이 비슷하면 기록을 모두 합쳐 잡음을 줄이고, 많이 다르면 나머지 점들로 맞힌 자리에 더 가까운 쪽만 쓴다(평균 내면 잘못 본 값이 반이나 섞인다)
+  function mergeVisits(visits, targets) {
+    const first = visits.map(list => list.map(robustPointSummary).filter(Boolean));
+    const merged = first.map(list => list[0] || null);
+    visits.forEach((list, i) => {
+      if (first[i].length < 2) return;
+      const map = affineMap(targets.map((target, j) => (j !== i && merged[j] ? {gaze: merged[j].gaze, target} : null)).filter(Boolean));
+      const seen = map ? first[i].map(s => map(s.gaze)) : null;
+      if (seen && seen.some(a => gap(a, seen[0]) > VISIT_DISAGREE)) {
+        const errors = seen.map(p => gap(p, targets[i]));
+        merged[i] = first[i][errors.indexOf(Math.min(...errors))];
+      } else merged[i] = robustPointSummary(list.flat());
+    });
+    return merged;
   }
 
-  globalThis.GazeFastCal = {FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS, PointCollector, robustPointSummary, cancelLinearDrift};
+  globalThis.GazeFastCal = {FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS, PointCollector, robustPointSummary, pointErrors, pickRevisits, mergeVisits};
   if (typeof module !== 'undefined') module.exports = globalThis.GazeFastCal;
 })();

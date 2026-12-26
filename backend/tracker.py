@@ -315,6 +315,8 @@ class Tracker:
             # 홍채 점(468~477)은 refine_landmarks=True일 때만 있다
             if len(points) >= 478:
                 self.gaze_head["iris"] = iris_offset(points)
+            # 얼굴 조각의 평균 밝기(0~255): 어두우면 시선 값이 크게 흔들려 보정 전에 알려 준다
+            self.gaze_head["faceBrightness"] = round(float(face.mean()))
             self.gaze_future = self.gaze_executor.submit(self.infer, face, stamp)
         except (ValueError, cv2.error):
             payload["gazeError"] = "얼굴 정규화가 불안정합니다. 얼굴 전체가 카메라에 보이도록 조정하세요."

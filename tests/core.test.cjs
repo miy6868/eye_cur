@@ -566,7 +566,7 @@ test('fast calibration keys come from the server settings only when they have th
   } finally { configure({calibration: saved}); }
   assert.equal(SETTINGS.calibration.lock_records, 6);
   // 빠른 보정이 쓰는 모든 키를 SETTINGS가 갖고 있다: 이름이 어긋나면 서버 값이 무시된다
-  for (const key of ['move_ms', 'bottom_settle_ms', 'min_collect_ms', 'lock_records', 'lock_mad_rad', 'lock_mad_mm']) assert.ok(key in SETTINGS.calibration && key in FastCal.FAST_CAL_DEFAULTS, key);
+  for (const key of ['move_ms', 'bottom_settle_ms', 'min_collect_ms', 'revisit_points', 'lock_records', 'lock_mad_rad', 'lock_mad_mm']) assert.ok(key in SETTINGS.calibration && key in FastCal.FAST_CAL_DEFAULTS, key);
 });
 
 test('selectGaze pose keeps the normalized gaze and prefers eye plane, then plane, then the original gaze', () => {
@@ -677,7 +677,7 @@ test('FILTERS ends with the pose adaptive filter and keeps the earlier indices',
 test('GazeCore re-exports every Wave 1 helper API from the same modules', () => {
   const expected = {
     FAST_CALIBRATION_ORDER: FastCal.FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS: FastCal.FAST_CAL_DEFAULTS, PointCollector: FastCal.PointCollector,
-    robustPointSummary: FastCal.robustPointSummary, cancelLinearDrift: FastCal.cancelLinearDrift,
+    robustPointSummary: FastCal.robustPointSummary, pickRevisits: FastCal.pickRevisits, mergeVisits: FastCal.mergeVisits,
     fitPoseModel: PoseMod.fitPoseModel, predictPoseModel: PoseMod.predictPoseModel, refitPoseWithClicks: PoseMod.refitPoseWithClicks,
     poseSample: PoseMod.poseSample, PoseStabilizer: PoseMod.PoseStabilizer, PoseAdaptiveFilter: PoseFilterMod.PoseAdaptiveFilter,
     adaptiveEyeRange: SmallEye.adaptiveEyeRange, DebouncedEyeWarning: SmallEye.DebouncedEyeWarning,
@@ -807,17 +807,16 @@ test('content.js cold start: a saved calibration of another method is invalidate
   assert.equal(page.invalid(), 1);
 });
 
-test('content.js cold start: unstarted calibration is refreshed with the server settings (fast order, guide text)', () => {
+test('content.js cold start: unstarted calibration is refreshed with the server settings', () => {
   const page = loadContentScript();
   page.receive({type: 'start', context: 1, calibration: savedCalibration('unigaze-pose-fast-v2-pose'), settings: null});
   page.receive({...POSE_SETTINGS, calibration: {...POSE_SETTINGS.calibration, gaze_input: 'camera'}}); // 저장 보정과 다른 방식 → 새 보정
   assert.equal(page.invalid(), 1);
-  assert.match(page.element('#guide').innerHTML, /초록 점을 눈으로 따라가세요/);
-  const seconds = () => Number(page.element('#guide').innerHTML.match(/약 (\d+)초/)[1]);
-  const once = seconds();
-  // 서버가 standard를 고르면 두 바퀴(18단계)에 맞는 시간으로 안내가 바뀐다
+  assert.match(page.element('#guide').textContent, /초록 점을 눈으로 따라가세요/);
+  assert.equal(page.element('#dot').style.left, '50vw');
+  // 서버가 standard를 고르면 두 바퀴 순서(왼쪽 위부터)로 바뀐다
   page.receive({...POSE_SETTINGS, calibration: {...POSE_SETTINGS.calibration, gaze_input: 'camera', mode: 'standard'}});
-  assert.ok(seconds() > once * 1.5, `${once}초 → ${seconds()}초`);
+  assert.equal(page.element('#dot').style.left, '10vw');
 });
 
 test('content.js with settings already present at start validates the saved calibration immediately', () => {
@@ -834,37 +833,103 @@ test('content.js with settings already present at start validates the saved cali
   assert.equal(moved.invalid(), 1, 'a different window layout is always invalid');
 });
 
-test('content.js calibration waits on point 1, then moves slowly 1→9 and drops frames taken while moving', () => {
+// 보정 화면을 가짜 시계로 돌린다. lookAt(화면 비율 점) → 그때 실제로 본 곳
+function runCalibration({lookAt = at => at, settings = {}, body}) {
   const page = loadContentScript();
+  page.element('#choices').hidden = true;
   const origNow = performance.now.bind(performance);
   let clock = 1000;
   performance.now = () => clock;
   try {
-    const timing = {lead_ms: 2500, move_ms: 1000, settle_ms: 700, bottom_settle_ms: 700, collect_ms: 800, min_collect_ms: 800, min_records: 6, timeout_ms: 3000};
+    const timing = {lead_ms: 2500, move_ms: 800, settle_ms: 500, bottom_settle_ms: 600, collect_ms: 1000, min_collect_ms: 1000, min_records: 6, timeout_ms: 3000, revisit_points: 3, revisit_error: .12, dark_face: 45, ...settings};
     page.receive({type: 'start', context: 1, calibration: null, settings: {...POSE_SETTINGS, calibration: {...POSE_SETTINGS.calibration, ...timing}}});
-    const dot = page.element('#dot'), halo = page.element('#halo'), guide = page.element('#guide');
-    const at = () => `${dot.style.left},${dot.style.top}`;
-    const frame = () => page.receive({type: 'frame', context: 1, valid: true, eyesReady: true, closing: false, closed: false, time: clock, captureAgeMs: 0, gaze: [0, 0], gazeEyePlane: [0, 0]});
-    assert.equal(at(), '10vw,10vh'); // 1번(왼쪽 위)에서 기다린다
-    clock += 2400; frame();
+    const dot = page.element('#dot');
+    const at = () => [parseFloat(dot.style.left) / 100, parseFloat(dot.style.top) / 100];
+    const frame = (extra = {}) => {
+      clock += 100;
+      const [x, y] = lookAt(at(), clock), gaze = [-.8 * (x - .5), .1 - .5 * y];
+      page.receive({type: 'frame', context: 1, valid: true, eyesReady: true, closing: false, closed: false, mouthOpen: false, time: clock, captureAgeMs: 0,
+        gaze, gazeEyePlane: [-350 * (x - .5), 200 * y], ...extra});
+    };
+    const wait = (ms = 2500) => { for (let t = 0; t < ms; t += 100) frame(); }; // 시작을 기다린다
+    body({page, at, frame, wait, dot, now: () => clock, log: () => page.sent.find(m => m.type === 'calibrationLog')});
+  } finally { performance.now = origNow; }
+}
+
+test('content.js calibration starts by itself after lead_ms, but not before the gaze is ready', () => {
+  runCalibration({body({page, at, frame}) {
+    const guide = page.element('#guide'), note = page.element('#note'), halo = page.element('#halo');
+    assert.equal(guide.textContent, '초록 점을 눈으로 따라가세요');
+    for (let i = 0; i < 20; i++) frame();
     assert.equal(guide.hidden, false, '안내를 읽는 동안은 시작하지 않는다');
+    for (let i = 0; i < 20; i++) frame({gaze: undefined, gazeEyePlane: undefined});
+    assert.equal(guide.hidden, false, '시선이 잡히기 전에는 시작하지 않는다');
+    assert.match(note.textContent, /카메라 준비 중/);
     assert.equal(halo.animations.length, 0);
-    clock += 200; frame();
-    assert.equal(guide.hidden, true, '시작하면 글이 사라진다');
-    assert.equal(halo.animations[0].options.duration, 1500);
-    // 100ms마다 프레임을 보내며 점이 옮겨 간 시각을 적는다
-    const visits = [[at(), clock]];
-    for (let i = 0; i < 300 && visits.length < 9; i++) {
-      clock += 100; frame();
-      if (at() !== visits.at(-1)[0]) visits.push([at(), clock]);
-    }
-    assert.deepEqual(visits.map(v => v[0]), CALIBRATION_POINTS.map(([x, y]) => `${x * 100}vw,${y * 100}vh`));
-    // 두 번째 점부터: 움직임 1초 + 가라앉기 0.7초 + 모으기 0.8초
-    for (let i = 2; i < visits.length; i++) assert.ok(Math.abs(visits[i][1] - visits[i - 1][1] - 2500) <= 100, `${i}번: ${visits[i][1] - visits[i - 1][1]}ms`);
+    frame(); frame();
+    assert.equal(guide.hidden, true, '시작하면 글이 모두 사라진다');
+    assert.equal(note.textContent, '');
+    assert.equal(halo.animations.length, 1);
+    assert.deepEqual(at(), [.5, .5]);
+  }});
+});
+
+test('content.js calibration warns about a dark face only before it starts', () => {
+  runCalibration({body({page, frame, wait}) {
+    const note = page.element('#note');
+    frame({faceBrightness: 120}); assert.equal(note.textContent, '');
+    frame({faceBrightness: 20}); assert.match(note.textContent, /어두워요/);
+    frame(); assert.match(note.textContent, /어두워요/, '밝기가 없는 프레임에서 깜빡이지 않는다');
+    wait(); frame({faceBrightness: 20}); assert.equal(note.textContent, '');
+  }});
+});
+
+test('content.js calibration: 9 neighbouring points, no revisits when all fit; frames taken while moving are dropped', () => {
+  runCalibration({body({page, at, frame, wait, now, log, dot}) {
+    wait();
+    const visits = [[at(), now()]];
+    for (let i = 0; i < 400 && !log(); i++) { frame(); if (String(at()) !== String(visits.at(-1)[0])) visits.push([at(), now()]); }
+    const saved = log();
+    assert.equal(JSON.stringify(saved.order), JSON.stringify(FastCal.FAST_CALIBRATION_ORDER));
+    assert.equal(visits.length, 9);
+    assert.ok(saved.records.every(r => r.time >= 500));
+    // 가운데 줄 점: 움직임 0.8초 + 가라앉기 0.5초 + 모으기 1초
+    assert.ok(Math.abs(visits[2][1] - visits[1][1] - 2300) <= 100, `${visits[2][1] - visits[1][1]}ms`);
     assert.equal(dot.animations.length, 8);
-    assert.equal(JSON.stringify(dot.animations[0].frames), JSON.stringify([{left: '10vw', top: '10vh'}, {left: '50vw', top: '10vh'}])); // 다른 vm의 객체라 글자로 비교
-    assert.ok(dot.animations.every(a => a.options.duration === 1000));
-  } finally {
-    performance.now = origNow;
-  }
+    assert.ok(dot.animations.every(a => a.options.duration === 800));
+    assert.ok(saved.errorPixels < 5, `${saved.errorPixels}px`);
+    assert.ok(page.sent.some(m => m.type === 'calibrated'));
+  }});
+});
+
+test('content.js calibration that fails keeps its reason on screen and offers a retry', () => {
+  runCalibration({lookAt: () => [.5, .5], settings: {gaze_input: 'normalized'}, body({page, frame, wait}) { // 점을 전혀 따라 보지 않음
+    wait();
+    for (let i = 0; i < 500 && page.element('#choices').hidden !== false; i++) frame();
+    assert.match(page.element('#guide').textContent, /보정이 잘 안 됐어요/);
+    assert.equal(page.element('#guide').hidden, false);
+    assert.notEqual(page.element('#note').textContent, '');
+    assert.equal(page.element('#dot').hidden, true);
+  }});
+});
+
+test('content.js calibration heals a point the user missed, and waits instead of skipping while the face is gone', () => {
+  const run = revisit_points => {
+    let missed = 0, result;
+    runCalibration({settings: {revisit_points},
+      lookAt: at => (at[0] === .9 && at[1] === .1 && missed < 25 ? (missed++, [.5, .1]) : at),   // 오른쪽 위에서 첫 번째에는 딴 데를 봄
+      body({frame, wait, log}) { wait(); for (let i = 0; i < 400 && !log(); i++) frame(); result = log().errorPixels; }});
+    return result;
+  };
+  const once = run(0), healed = run(3);
+  assert.ok(healed < 5 && once > 50, `다시 보기 없음 ${once}px → 있음 ${healed}px`);
+  runCalibration({body({page, at, frame, wait}) {
+    wait(); frame();
+    for (let i = 0; i < 100; i++) frame({gaze: undefined, gazeEyePlane: undefined});
+    assert.deepEqual(at(), [.5, .5], '표본이 없으면 다음 점으로 가지 않는다');
+    assert.match(page.element('#note').textContent, /눈이 잘 안 보여요/);
+    for (let i = 0; i < 5; i++) frame();
+    assert.notDeepEqual(at(), [.5, .5]);
+    assert.equal(page.element('#note').textContent, '');
+  }});
 });

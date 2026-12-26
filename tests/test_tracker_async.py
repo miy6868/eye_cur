@@ -157,6 +157,7 @@ class PoseIntegrationTests(unittest.TestCase):
         self.assertEqual(len(frame['eyeCenter']), 3)
         self.assertGreater(frame['poseQuality'], .5)
         self.assertEqual(len(frame['gazeEyePlane']), 2)
+        self.assertTrue(0 <= frame['faceBrightness'] <= 255)
         # 모델이 [0, 0]을 내면 마지막 시선 위아래 각도도 0
         self.assertEqual(self.tracker.last_gaze_pitch, 0.0)
 
