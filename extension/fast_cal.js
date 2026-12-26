@@ -1,27 +1,28 @@
 (() => {
   if (globalThis.GazeFastCal) return;
-  // 빠른 보정(고정 응시 잠금 보정) 순수 계산 모음. DOM 없이 동작해서 Node 테스트도 같은 파일을 require한다.
-  // 기록 형식은 core.js gazeRecord와 같다: {gaze: [x, y], time: 점이 나타난 뒤 촬영까지(ms), ...선택 필드}
+  // 한 바퀴 9점 보정(mode = "fast") 순수 계산 모음. DOM 없이 동작해서 Node 테스트도 같은 파일을 require한다.
+  // 기록 형식은 core.js gazeRecord와 같다: {gaze: [x, y], time: 점이 도착한 뒤 촬영까지(ms), ...선택 필드}
 
-  // 점 순서(10단계): 가운데(4)에서 시작해 위쪽(1)으로 올라간 뒤 시계방향으로 외곽 8점을 한 바퀴 돌고(1→2→3→8→7→6→5→0), 마지막에 다시 가운데(4)로 돌아온다.
-  // 가운데를 건너뛰거나 화면 반대편으로 크게 튀는 구간이 없고, 처음과 끝이 같은 점이라 두 값의 차이로 그동안 쌓인 선형 흐름(drift)을 걷어낸다(cancelLinearDrift)
-  const FAST_CALIBRATION_ORDER = [4, 1, 2, 3, 8, 7, 6, 5, 0, 4];
-  // 기본값(ms 단위). 실제 설정이 오면 PointCollector가 덮어쓴다.
-  // lead_ms: 첫 점 시계를 시작하기 전 대기 / settle_ms: 점이 나타난 뒤 눈이 따라붙을 때까지 버리는 시간
-  // bottom_settle_ms: 맨 아랫줄(target[1] >= 0.75)은 눈꺼풀이 내려와서 120ms 더 기다린다
-  // collect_ms: 최대 모으는 시간 / min_collect_ms: 일찍 잠글 수 있는 최소 모으는 시간
+  // 점 순서: 왼쪽 위에서 시작해 ㄹ자로 오른쪽 아래까지(core.js CALIBRATION_POINTS가 이미 이 순서다). 화면에 1~9번으로 적혀 있어
+  // 점이 어디로 갈지 처음부터 보이고, 늘 바로 옆 점으로만 움직인다
+  const FAST_CALIBRATION_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  // 기본값(ms 단위). 실제 설정이 오면 PointCollector가 덮어쓴다. 시간은 모두 점이 도착한 때부터 잰다(move_ms·lead_ms는 content.js가 쓴다)
+  // lead_ms: 보정 화면을 켜고 시작하기까지 최소 시간(안내를 읽는 시간) / move_ms: 점이 다음 자리로 움직이는 시간
+  // settle_ms: 점이 도착한 뒤 눈이 가라앉을 때까지 버리는 시간 / bottom_settle_ms: 맨 아랫줄(target[1] >= 0.75)의 같은 시간
+  // collect_ms: 최대 모으는 시간 / min_collect_ms: 일찍 잠글 수 있는 최소 모으는 시간. 둘을 같게 둬서 점마다 머무는 시간이 일정하다
   // min_records: 시간이 다 찼을 때 필요한 최소 기록 수 / lock_records: 안정 판정에 보는 최근 기록 수
   // timeout_ms: 눈을 감는 등으로 기록이 모자라도 이 시간이 지나면 넘어간다
   // lock_mad_rad / lock_mad_mm: 안정 판정 문턱(각도 rad, 평면 mm). 최근 기록의 MAD 분산이 이보다 작으면 잠근다
   const FAST_CAL_DEFAULTS = {
-    lead_ms: 350,
-    settle_ms: 380,
-    bottom_settle_ms: 500,
-    collect_ms: 720,
-    min_collect_ms: 520,
+    lead_ms: 2500,
+    move_ms: 1000,
+    settle_ms: 700,
+    bottom_settle_ms: 700,
+    collect_ms: 800,
+    min_collect_ms: 800,
     min_records: 6,
     lock_records: 6,
-    timeout_ms: 1800,
+    timeout_ms: 3000,
     lock_mad_rad: 0.025,
     lock_mad_mm: 24,
   };
@@ -56,14 +57,14 @@
   }
 
   // 점 하나에서 기록을 모으며 "아직 눈이 따라붙는 중 / 모으는 중 / 안정되어 잠김 / 시간 초과"를 알려 준다.
-  // 시간(elapsedMs, record.time)은 모두 점이 나타난 뒤 지난 ms
+  // 시간(elapsedMs, record.time)은 모두 점이 도착한 뒤 지난 ms(움직이는 동안은 음수)
   class PointCollector {
     // target: [tx, ty] (0~1). cal은 FAST_CAL_DEFAULTS 위에 덮어쓰고, options.kind는 안정 판정 단위('mm'/'rad'/'auto')
     constructor(target, cal = {}, options = {}) {
       this.target = target;
       this.cal = {...FAST_CAL_DEFAULTS, ...cal};
       this.options = options;
-      // 맨 아랫줄은 눈꺼풀이 내려와 시선이 늦게 안정되므로 더 오래 기다린다
+      // 맨 아랫줄은 눈꺼풀이 늦게 내려와 따로 정할 수 있다
       this.minSettle = (Array.isArray(target) && target[1] >= 0.75) ? this.cal.bottom_settle_ms : this.cal.settle_ms;
       this.records = [];
     }
@@ -223,7 +224,7 @@
   const DRIFT_DEADZONE = {rad: 0.012, mm: 12};
   const DRIFT_FULL = {rad: 0.03, mm: 30};
   // 선형 흐름 제거. stepSummaries[i]는 order[i]번째 단계의 robustPointSummary 결과(없으면 null).
-  // 처음과 끝 단계가 같은 점(가운데 앵커)이라서 두 값의 차이 delta = 끝 − 처음 이 그사이 쌓인 흐름이다.
+  // 처음과 끝 단계가 같은 점인 순서에서만 쓴다(기본 1~9번 순서는 아니라서 복사본만 돌려준다). 두 값의 차이 delta = 끝 − 처음 이 그사이 쌓인 흐름이다.
   //   rate = delta / (N − 1)                         (단계당 흐름)
   //   v_i' = v_i − shrink × (i − (N − 1) / 2) × rate (가운데 단계를 기준으로 한 선형 보정)
   // 가운데 기준(centered)이라 보정값의 평균이 0이어서 전체 위치는 그대로 두고 기울기만 바로잡는다.
@@ -253,23 +254,6 @@
     return copy;
   }
 
-  // 빠른 보정 진행바: 지금까지 본 점 수(step)와 지금 점에서 지난 시간(elapsed, ms)으로 {fraction 0~1, remainingMs}를 낸다.
-  // 점 하나의 평소 시간 = 기다리는 시간(10점 중 맨 아랫줄 3개는 bottom_settle_ms, 7개는 settle_ms를 섞은 값)
-  //   + 모으는 시간(min_collect_ms와 collect_ms의 중간: 일찍 잠기는 점과 끝까지 모으는 점의 평균) + 프레임 간격·전환 여유
-  // 모두 합치면 점 10개에 약 9초(첫 점 전 lead_ms 제외). 눈을 감아 더 기다리는 점은 그만큼 진행이 멈춘다
-  const BOTTOM_SHARE = 3 / 10;
-  const FRAME_SLACK_MS = 100;
-  function fastCalibrationProgress(step, elapsed, orderLen = FAST_CALIBRATION_ORDER.length, cal = FAST_CAL_DEFAULTS) {
-    const c = {...FAST_CAL_DEFAULTS, ...cal};
-    const settle = BOTTOM_SHARE * c.bottom_settle_ms + (1 - BOTTOM_SHARE) * c.settle_ms;
-    const pointMs = settle + (c.min_collect_ms + c.collect_ms) / 2 + FRAME_SLACK_MS;
-    const count = Math.max(1, orderLen);
-    const stepValue = Number.isFinite(step) ? Math.max(0, step) : 0;
-    const elapsedValue = Number.isFinite(elapsed) ? Math.max(0, elapsed) : 0;
-    const done = Math.min(count, stepValue + Math.min(1, elapsedValue / pointMs));
-    return {fraction: clamp(done / count, 0, 1), remainingMs: Math.max(0, (count - done) * pointMs)};
-  }
-
-  globalThis.GazeFastCal = {FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS, PointCollector, robustPointSummary, cancelLinearDrift, fastCalibrationProgress};
+  globalThis.GazeFastCal = {FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS, PointCollector, robustPointSummary, cancelLinearDrift};
   if (typeof module !== 'undefined') module.exports = globalThis.GazeFastCal;
 })();

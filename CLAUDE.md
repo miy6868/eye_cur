@@ -54,7 +54,7 @@
 | `extension/content.js` | 페이지 쪽 전부(보정 화면, 커서, 대상 선택, 클릭, 메뉴·스크롤·탭·키보드 화면). UI는 닫힌 shadow DOM. 화면에 띄운 버튼도 페이지 요소와 같은 후보로 골라 입 클릭으로 누른다. 이미 초점이 있는 입력칸은 focusin이 다시 안 나서 시선 클릭 뒤에도 키보드를 연다 |
 | `extension/core.js` | DOM 없는 순수 계산(보정 회귀, 클릭 판정, 필터, 대상 선택, 추천 등)과 보조 모듈 연결. Node 테스트도 같은 파일을 `require`한다. `SETTINGS`는 서버 값이 오기 전·테스트용 기본값 |
 | `extension/pose_model.js` | 3D 물리 자세 불변 보정 모델: 정규화 공간 카파·이득·기울어진 화면 평면·깊이 배율·머리 누설·눈꺼풀 보정을 변수 투영 LM과 표본 분산에 연동된 사전분포로 맞춘다. 클릭 기반 자세 온라인 적응과 PnP 단일 프레임 튐을 누르는 안정기도 있다 |
-| `extension/fast_cal.js` | 10단계 중앙 앵커 빠른 보정: 시선이 안정되면 조기 잠금, 아래 줄 눈꺼풀 대기, MAD 이상치 제거, SO(3) 회전 요약, 선형 드리프트 상쇄 |
+| `extension/fast_cal.js` | 1~9번을 한 번씩 보는 보정(`mode = "fast"`): 점 순서, 점마다 표본 수집·잠금 판정(시간은 점이 도착한 때부터), MAD 이상치 제거, SO(3) 회전 요약, 선형 드리프트 상쇄(처음·끝이 같은 점인 순서에서만 작동, 지금 순서에서는 아무것도 안 함) |
 | `extension/pose_filter.js` | 시선 고정·보류·데드존 없는 연속 One Euro 커서 필터(신뢰도 완화·머리 회전 속도에 따른 차단주파수 부스트) |
 | `extension/small_eye.js` | 작은 눈 적응 범위 판별, 지연(디바운스) 경고, 프레임 신뢰도, 눈꺼풀 피치 보정 도우미 |
 | `extension/dom.js` | DOM 도우미(후보 수집, 가려짐 검사, 클릭 이벤트, 글자 입력, 스크롤 상자 찾기). 글자는 execCommand로 넣어야 React·contenteditable 편집기도 받아들인다. 후보 영역은 블록 상자 전체, 인라인 링크만 글자 줄(링크를 글자 줄로만 재면 카드·목차가 빠졌다). 선택자 밖의 JS 전용 버튼은 시선 주변 `cursor: pointer`로 찾는다 |
@@ -104,7 +104,7 @@ config.toml 밖에 있는 값:
 |---|---|
 | 메뉴 버튼 글자 크기 | `extension/content.js` 스타일 `#overlay button{font}` |
 | 탭 카드 수, 추천 수 | `extension/content.js` `TABS_PER_PAGE`, `core.js` `suggest`의 `count` |
-| 보정 점·순서 | `extension/core.js` `CALIBRATION_POINTS`/`CALIBRATION_ORDER`(standard 18단계), `extension/fast_cal.js` 빠른 보정 순서와 기본값(fast 10단계) |
+| 보정 점·순서 | `extension/core.js` `CALIBRATION_POINTS`/`CALIBRATION_ORDER`(standard 18단계), `extension/fast_cal.js` 순서와 기본값(fast 9단계) |
 | 후보 탐색 반경 | `extension/content.js` `candidates()` |
 | 떨림 필터 목록·기본 | `extension/core.js` `FILTERS`, `DEFAULT_FILTER`(F 키로 순환). 목록 맨 끝의 `자세 적응(Pose)`(`pose_filter.js`)는 `gaze_input = "pose"`일 때 기본으로 고른다(F 키로 직접 고르면 그대로 둔다) |
 | 드리프트 보정 | `extension/core.js` `DRIFT_GAIN`/`DRIFT_MAX_SIZE_PX`, 켜기는 content.js `CLICK_DRIFT` |
@@ -115,7 +115,7 @@ config.toml 밖에 있는 값:
 - content.js는 탭마다 `executeScript`로 주입되고 `__gazeInstalled`로 한 번만 설치된다. 확장을 새로고침해도 이미 열린 탭에는 옛 스크립트가 남으므로 페이지도 새로고침해야 한다.
 - Linux(Hyprland)에서는 팝업을 여는 것만으로 창 초점이 `WINDOW_ID_NONE`이 된다. 그래서 보정 중에는 초점을 따지지 않고(worker `calibrating()`, content `unfocused`), 팝업의 다시 보정은 `tabId`를 직접 받는다.
 - UniGaze 출력은 [pitch, yaw]지만 tracker가 [yaw, pitch]로 바꿔 보낸다. 보정·기록은 모두 [좌우, 위아래] 기준.
-- 예전 2D 회귀(`fitPoints`, `gaze_input`이 `pose`가 아닐 때)는 시선 값 2개만 쓴다. 홍채·머리 값은 기록과 패널 표시용이다(그냥 입력으로 넣으면 9점에서 과적합했다). 기본 `gaze_input = "pose"`는 3D 광선-평면 물리 모델로 `gazeNormalized`, `normRotation`, `eyeCenter`, 머리 각도, 눈 열림을 함께 쓰되, 표본 분산에 연동된 사전분포로 정적 10단계 보정의 과적합을 막는다.
+- 예전 2D 회귀(`fitPoints`, `gaze_input`이 `pose`가 아닐 때)는 시선 값 2개만 쓴다. 홍채·머리 값은 기록과 패널 표시용이다(그냥 입력으로 넣으면 9점에서 과적합했다). 기본 `gaze_input = "pose"`는 3D 광선-평면 물리 모델로 `gazeNormalized`, `normRotation`, `eyeCenter`, 머리 각도, 눈 열림을 함께 쓰되, 표본 분산에 연동된 사전분포로 정적 9점 보정의 과적합을 막는다.
 - MV3에서 manifest가 `core.js`를 먼저 주입한 뒤 워커가 보조 모듈을 넣으면, `core.js`의 중복 실행 가드 때문에 보조 모듈 참조가 비어 있을 수 있다. 그래서 `content.js`가 시작할 때 `GazeCore.refreshModules()`를 부른다.
 - 콜드 스타트에서는 `settings`가 WebSocket 인증 뒤에 도착한다. 그 전에는 `gaze_input`이 기본값이라 저장된 보정이 달라 보이므로, 저장 보정을 버릴지는 `settings`를 받을 때까지 미룬다.
 - 서버는 동시에 세션 1개만 받는다. 이전 연결 정리 중이면 `recoverable` 오류를 보내고 워커가 다시 시도한다.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// MEGA COOK 종합 벤치마크: 기존 보정(평면 교점 + 18단계 TPS)과 새 보정(GazePoseModel + 10단계 빠른 보정 + 클릭 자세 적응)을
+// MEGA COOK 종합 벤치마크: 기존 보정(평면 교점 + 18단계 TPS)과 새 보정(GazePoseModel + 9점 한 바퀴 빠른 보정 + 클릭 자세 적응)을
 // 같은 가상 사용자·같은 시험 장면으로 나란히 잰다(실제 카메라 없이).
 //   node scripts/bench_mega_cook.cjs [사용자 수]        (기본 20명)
 // 구성
@@ -236,7 +236,7 @@ function pixelError(p, target) {
 // ───────────────────────── 선택 모듈 감지 ─────────────────────────
 const OPTIONAL = [
   {key: 'poseModel', rel: 'extension/pose_model.js', name: 'GazePoseModel', role: '자세 모델(켜짐·이득·기울기·깊이 보정)'},
-  {key: 'fastCal', rel: 'extension/fast_cal.js', name: 'GazeFastCal', role: '10단계 빠른 보정'},
+  {key: 'fastCal', rel: 'extension/fast_cal.js', name: 'GazeFastCal', role: '9점 한 바퀴 빠른 보정'},
   {key: 'poseFilter', rel: 'extension/pose_filter.js', name: 'PoseAdaptiveFilter', global: 'GazePoseFilter', role: '자세 적응 떨림 필터'},
   {key: 'smallEye', rel: 'extension/small_eye.js', name: 'GazeSmallEye', role: '작은 눈 대응'},
 ];
@@ -409,7 +409,7 @@ function fastCalibration(user, fast, pointsOnly = false) {
     }
     const summary = fast.robustPointSummary(collector.records);
     summaries.push(summary ? {...summary, target, point, step} : null);
-    clock += time;
+    clock += time + cal.move_ms; // 점이 다음 자리로 움직이는 시간
   });
   const corrected = fast.cancelLinearDrift(summaries, order);
   // 기존 회귀(core.fitPoints)에 넣을 점: 같은 점이 두 번(가운데 앵커)이면 두 값을 함께 둔다
@@ -425,9 +425,9 @@ function safeFit(points) {
 const METHODS = [
   {key: 'base18', label: '기존 18단계(평면)'},
   {key: 'base18click', label: '기존 + 클릭 재맞춤'},
-  {key: 'fast10plane', label: '10단계 + 기존 회귀'},
-  {key: 'mega10', label: 'MEGA 10단계'},
-  {key: 'mega10click', label: 'MEGA 10단계 + 클릭 적응'},
+  {key: 'fast10plane', label: '9점 한 바퀴 + 기존 회귀'},
+  {key: 'mega10', label: 'MEGA 9점 한 바퀴'},
+  {key: 'mega10click', label: 'MEGA 9점 한 바퀴 + 클릭 적응'},
 ];
 // times = [기존 시험 시각, 빠른 보정 시험 시각]: 같은 클릭 위치·같은 자세에서 시각(드리프트)만 다른 두 프레임을 만든다
 function makeClicks(user, scene, count, times) {
@@ -555,7 +555,7 @@ function runBenchmark({users = 20, seed = 20260101, say = () => {}} = {}) {
   const headers = ['장면', '표본', ...METHODS.map(columnLabel)];
   say(`## 장면별 오차 — 가상 사용자 ${users}명(작은 눈 ${Math.floor((users + 0) / 4)}명 포함, 시드 ${seed}), 장면마다 사용자당 60점, 1920×1080 px\n`);
   const meanT = v => (v.length ? fmt(meanOf(v), 1) : '-');
-  say(`공정한 시험 시각: 각 방식이 **자기 보정이 끝난 뒤 정확히 ${POST_CAL_SEC}초**에 잰다(시선 값 드리프트 시계). 같은 시각에 재면 보정이 짧은 쪽이 보정 뒤 더 오래 흐른 값을 받아 불리해진다. 평균 시험 시각: 기존(18단계) ${meanT(acc.testTimes.old)}초, 빠른 보정(10단계) ${meanT(acc.testTimes.fast)}초. 같은 장면·같은 목표·같은 자세·같은 잡음 난수로 시각(드리프트)만 다른 프레임을 만들어 짝 비교를 지킨다.\n`);
+  say(`공정한 시험 시각: 각 방식이 **자기 보정이 끝난 뒤 정확히 ${POST_CAL_SEC}초**에 잰다(시선 값 드리프트 시계). 같은 시각에 재면 보정이 짧은 쪽이 보정 뒤 더 오래 흐른 값을 받아 불리해진다. 평균 시험 시각: 기존(18단계) ${meanT(acc.testTimes.old)}초, 빠른 보정(9점 한 바퀴) ${meanT(acc.testTimes.fast)}초. 같은 장면·같은 목표·같은 자세·같은 잡음 난수로 시각(드리프트)만 다른 프레임을 만들어 짝 비교를 지킨다.\n`);
   say(`### 중앙값(px, 작을수록 좋음, **굵게** = 그 장면 최소)\n\n${table(headers, rowsFor('median'))}\n`);
   // 드리프트 0 요약: 순수 기하(자세) 정확도. 위 표는 실제 사용처럼 드리프트가 있다
   const zeroScenes = SCENES.filter(sc => ZERO_DRIFT_SCENES.includes(sc.key));
@@ -597,15 +597,12 @@ function runBenchmark({users = 20, seed = 20260101, say = () => {}} = {}) {
   const cal = core.SETTINGS.calibration;
   const oldMs = acc.durations.old.length ? meanOf(acc.durations.old) : cal.lead_ms + core.CALIBRATION_ORDER.length * (cal.settle_ms + cal.collect_ms);
   const newMs = acc.durations.fast.length ? meanOf(acc.durations.fast) : NaN;
-  const nominalNew = mods.fastCal.loaded && typeof mods.fastCal.api.fastCalibrationProgress === 'function'
-    ? (mods.fastCal.api.FAST_CAL_DEFAULTS.lead_ms + mods.fastCal.api.fastCalibrationProgress(0, 0).remainingMs) : NaN;
   const durationRows = [
     ['기존 18단계', `lead ${cal.lead_ms} + 18 × (settle ${cal.settle_ms} + collect ${cal.collect_ms})`, fmt(oldMs), '-'],
-    ['10단계 빠른 보정(시뮬레이션 실측 평균)', 'fast_cal.js PointCollector 일찍 잠금', isNum(newMs) ? fmt(newMs) : '대기', isNum(newMs) ? `${fmt((oldMs - newMs) / oldMs * 100, 1)}%` : '-'],
-    ['10단계 빠른 보정(fastCalibrationProgress 공칭)', 'lead + 진행바 추정', isNum(nominalNew) ? fmt(nominalNew) : '대기', isNum(nominalNew) ? `${fmt((oldMs - nominalNew) / oldMs * 100, 1)}%` : '-'],
+    ['9점 한 바퀴 빠른 보정(시뮬레이션 실측 평균)', 'fast_cal.js PointCollector 일찍 잠금', isNum(newMs) ? fmt(newMs) : '대기', isNum(newMs) ? `${fmt((oldMs - newMs) / oldMs * 100, 1)}%` : '-'],
   ];
   say(`## 보정 시간\n\n${table(['방식', '계산', '총 시간(ms)', '단축'], durationRows)}\n`);
-  if (isNum(newMs)) say(`10단계 보정은 ${fmt(oldMs / 1000, 1)}초 → ${fmt(newMs / 1000, 1)}초(${fmt(oldMs / newMs, 2)}배 빠름).\n`);
+  if (isNum(newMs)) say(`9점 한 바퀴 보정은 ${fmt(oldMs / 1000, 1)}초 → ${fmt(newMs / 1000, 1)}초(${fmt(oldMs / newMs, 2)}배 빠름).\n`);
 
   // 작은 눈 판별
   if (acc.smallEye.length) {
@@ -903,7 +900,7 @@ function printAll(users) {
   const lines = [];
   const say = text => { lines.push(text); console.log(text); };
   say('# MEGA COOK 벤치마크\n');
-  say(`기존 = 평면 교점(gazePlane) + 18단계 보정(core.fitPoints / core.predict). 새 방식 = GazePoseModel + 10단계 빠른 보정 + 클릭 자세 적응.\n`);
+  say(`기존 = 평면 교점(gazePlane) + 18단계 보정(core.fitPoints / core.predict). 새 방식 = GazePoseModel + 9점 한 바퀴 빠른 보정 + 클릭 자세 적응.\n`);
   const run = runBenchmark({users, say});
   replayLogs({say, mods: run.mods, adapter: run.adapter});
   benchFilters({say, mods: run.mods});

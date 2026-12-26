@@ -7,9 +7,9 @@
   const DEMO_PAGE = ['127.0.0.1', 'localhost'].includes(location.hostname) && location.port === '8765' && location.pathname.startsWith('/demo');
   // 맨 위 프레임에는 manifest가 core.js를 먼저 넣고 worker.js가 자세·빠른 보정 모듈을 나중에 넣는다: 늦게 들어온 모듈을 GazeCore에 붙인다
   globalThis.GazeCore.refreshModules?.();
-  const {gazeInput, selectGaze, calibrationOrder, predictFrame, POSE_FILTER_NAME, PointCollector, robustPointSummary, cancelLinearDrift, fastCalibrationProgress, FAST_CAL_DEFAULTS,
+  const {gazeInput, selectGaze, calibrationOrder, predictFrame, POSE_FILTER_NAME, PointCollector, robustPointSummary, cancelLinearDrift, FAST_CAL_DEFAULTS,
     fitPoseModel, refitPoseWithClicks, poseSample, PoseStabilizer, adaptiveEyeRange, DebouncedEyeWarning, frameConfidence,
-    clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+    clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
@@ -53,19 +53,17 @@
   // 9점 응시 보정 시간은 config.toml [calibration] (CAL.settle_ms 등). 기본: 점마다 0.8초는 눈이 옮겨 가는 시간이라 버리고, 0.6초 동안 표본을 모은다(0.8초와 정확도가 거의 같았다).
   // 0.8초인 이유: 눈꺼풀은 눈보다 늦게 내려와서, 아래쪽 점에서는 0.5초가 지나도 시선 값이 계속 바뀌었다.
   // 기록 2개에서 0.8~1초 뒤 값만 쓰면 아래 줄 오차가 줄었다(88→57px, 106→80px)
-  // 보정을 켜면 첫 점이 (서버·모델 준비와 상관없이) 바로 한 번 작아지며 눈길을 끌고, 그 뒤 CAL.lead_ms 더 기다렸다가 첫 점 시계를 시작한다
+  // 보정을 켜면 첫 점(1번)이 맥박처럼 뛰며 기다린다. 최소 CAL.lead_ms가 지나고 첫 시선 결과가 오면 첫 점 시계를 시작한다
   // 저장된 보정이 어떤 시선 모델·방식으로 만들어졌는지 표시: 둘 중 하나라도 바뀌면 예전 보정은 이어 쓰지 않고 다시 보정한다
   // (GazeTR과 UniGaze는 같은 곳을 봐도 출력 각도가 달라서, 예전 보정 계수를 그대로 쓰면 엉뚱한 곳을 가리킨다)
-  // 'unigaze-pose-fast-v2': 자세 모델·빠른 보정(점 10개)을 넣으면서 올렸다. 예전 보정은 모델 모양이 달라 버리고 다시 보정한다
+  // 'unigaze-pose-fast-v2': 자세 모델·빠른 보정을 넣으면서 올렸다. 예전 보정은 모델 모양이 달라 버리고 다시 보정한다
   const CALIBRATION_METHOD = 'unigaze-pose-fast-v2';
   // 시선 입력 방식(config.toml [calibration] gaze_input)도 보정 방식에 넣는다: 정규화 각도로 맞춘 계수를 평면 교점에 쓰면 엉뚱한 곳을 가리킨다
   const calibrationMethod = () => `${CALIBRATION_METHOD}-${gazeInput()}`;
-  // 빠른 보정: 점 10개를 시선이 안정되면 바로 넘어가며 본다(core.js calibrationOrder, fast_cal.js PointCollector).
-  // 시간은 fast_cal.js 기본값을 쓰고, 빠른 보정 전용 키(bottom_settle_ms 등)만 서버 설정을 따른다:
-  // settle_ms·collect_ms 같은 공통 이름은 config.toml에서 18단계용 값(0.8초·0.6초)이라 그대로 쓰면 빠른 보정이 느려진다
+  // 한 바퀴 보정(mode = "fast"): 점 9개를 번호 순서로 한 번씩 본다(core.js calibrationOrder, fast_cal.js PointCollector).
   // 서버 설정(config.toml)이 아직 안 왔으면(콜드 스타트 직후 약 20ms) core.js 기본값은 18단계용이라 쓰지 않고 fast_cal.js 기본값을 쓴다.
   // 서버 설정이 온 뒤에는 [calibration]의 모든 시간 키를 그대로 따른다(config.toml이 빠른 보정 값을 쓰는 것이 기본이라 사용자가 고친 값이 반영된다)
-  const FAST_TIMING_KEYS = ['lead_ms', 'settle_ms', 'bottom_settle_ms', 'collect_ms', 'min_collect_ms', 'min_records', 'lock_records', 'timeout_ms', 'lock_mad_rad', 'lock_mad_mm'];
+  const FAST_TIMING_KEYS = ['lead_ms', 'move_ms', 'settle_ms', 'bottom_settle_ms', 'collect_ms', 'min_collect_ms', 'min_records', 'lock_records', 'timeout_ms', 'lock_mad_rad', 'lock_mad_mm'];
   const fastTiming = () => hasServerSettings
     ? {...FAST_CAL_DEFAULTS, ...Object.fromEntries(FAST_TIMING_KEYS.filter(key => Number.isFinite(CAL[key])).map(key => [key, CAL[key]]))}
     : {...FAST_CAL_DEFAULTS, bottom_settle_ms: CAL.bottom_settle_ms, min_collect_ms: CAL.min_collect_ms,
@@ -104,9 +102,11 @@
   const wordLists = {}; // lang → Promise<[{word, key}]>, 키보드를 처음 열 때 불러온다
 
   function send(message) { return chrome.runtime.sendMessage({...message, context: currentContext}).catch(() => {}); }
-  function status(text) {
+  // quiet: 보정 화면에는 띄우지 않을 글. 보정 화면은 시작 전 안내와 문제(얼굴 안 보임 등)만 글로 알린다
+  function status(text, quiet = false) {
     if (!shadow || lastStatus === text) return;
     lastStatus = text;
+    shadow.querySelector('#note').textContent = quiet || calibration?.result ? '' : text;
     shadow.querySelector('#status').textContent = text;
     send({type: 'uiStatus', message: text});
   }
@@ -139,10 +139,13 @@
   function stop(message) { end(message); send({type: 'stop', reason: message}); }
   // 화면 위 실제 크기로 적는다(사이트마다 다른 페이지 확대에 흔들리지 않게). 비교는 core.js sameLayout
   function geometry() { return [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio), screenX, screenY, visualViewport?.scale || 1].join(','); }
-  // 보정 화면 안내 글: 빠른 보정이면 10점 안내, 아니면 18단계 안내
-  const guideHtml = fast => fast ? '고개를 편하게 두고 움직이는 초록 점을 따라 보세요 · 약 10~12초<br>점선 화살표가 다음 자리입니다 · 시선이 안정되면 바로 이동합니다'
-    : '머리를 고정하고 초록 점을 바라보세요. 점이 작아지면 가운데를 봅니다.<br>점선 화살표가 다음 자리입니다 · 9개 점을 앞으로 한 번, 거꾸로 한 번 · 약 27초';
-  // step: 몇 번째 단계인지(빠른 보정 0~9, 18단계 0~17), order: 단계마다 볼 점 번호, records: 지금 점에서 모은 기록, log: 서버에 남길 모든 기록,
+  // 보정 화면 안내 글. 시작하기 전에만 보이고, 점이 움직이기 시작하면 사라져 볼 것은 점 하나만 남는다
+  const guideHtml = () => {
+    const timing = calibrationTiming(), order = calibration?.order || [];
+    const total = order.length * (timing.move_ms + timing.settle_ms + timing.collect_ms);
+    return `<b>초록 점을 눈으로 따라가세요</b>1번부터 차례로 천천히 움직입니다 · 약 ${Math.round(total / 1000)}초<br>고개는 편하게 두세요`;
+  };
+  // step: 몇 번째 단계인지(한 바퀴 0~8, 두 바퀴 0~17), order: 단계마다 볼 점 번호, records: 지금 점에서 모은 기록, log: 서버에 남길 모든 기록,
   // steps: 단계마다 이상치를 거른 요약(robustPointSummary), collector: 빠른 보정에서 지금 점의 PointCollector
   function newCalibration() {
     const fast = useFastCalibration();
@@ -187,16 +190,19 @@
       #choices{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);display:flex;gap:12px}
       #choices button{padding:12px 22px;font:600 16px system-ui;border-radius:8px}
       #use{background:#21dba0;color:#071b2a}
-      #next{position:fixed;width:46px;height:46px;border:3px dashed #9ca3af;border-radius:50%;transform:translate(-50%,-50%)}
-      #dot{position:fixed;width:22px;height:22px;border:6px solid #21dba0;border-radius:50%;background:#111827;transform:translate(-50%,-50%)}
-      /* 빠른 보정: 시선을 모으는 중이면 또렷한 빛, 시선이 안정되어 잠기려는 순간에는 초록 맥박이 한 번 퍼진다 */
-      #dot.collecting{box-shadow:0 0 0 4px #21dba033,0 0 10px 2px #21dba099}
-      #dot.locked{box-shadow:0 0 0 5px #21dba066,0 0 16px 4px #21dba0cc;animation:lockPulse .4s ease-out}
-      @keyframes lockPulse{from{box-shadow:0 0 0 0 #21dba0cc,0 0 16px 4px #21dba0cc}to{box-shadow:0 0 0 16px #21dba000,0 0 16px 4px #21dba0cc}}
-      /* 보정 진행바: 안내(30%) 아래, 점 줄(10·50·90%)과 겹치지 않는 자리 */
-      #progress{position:fixed;top:38%;left:50%;transform:translateX(-50%);width:min(480px,60vw);height:8px;border-radius:4px;background:#d1d5db;overflow:hidden}
-      #progress>div{height:100%;width:0;background:#21dba0}
-      #guide{position:fixed;top:30%;left:50%;transform:translate(-50%,-50%);font:16px/1.5 system-ui;color:#111827;text-align:center}
+      /* 점 9개 자리: 번호가 곧 순서다. 본 점은 초록 체크로 바뀌어 얼마나 남았는지도 보인다 */
+      .spot{position:fixed;width:36px;height:36px;border:2px solid #cbd5e1;border-radius:50%;background:#fff;color:#94a3b8;font:600 16px/32px system-ui;text-align:center;transform:translate(-50%,-50%)}
+      .spot.done{border-color:#21dba0;background:#d9f8ec;color:#0f9f70}
+      /* 초록 점: 가운데 검은 점은 그대로 있고 초록 원(#halo)만 줄어든다. 다 줄어들면 다음 번호로 움직인다 */
+      #dot{position:fixed;width:64px;height:64px;transform:translate(-50%,-50%)}
+      #halo{position:absolute;inset:0;border-radius:50%;background:#21dba0}
+      #dot.waiting #halo{animation:wait 1.2s ease-in-out infinite alternate}
+      @keyframes wait{to{transform:scale(.75)}}
+      #dot::after{content:'';position:absolute;top:50%;left:50%;width:12px;height:12px;border-radius:50%;background:#111827;transform:translate(-50%,-50%)}
+      /* 안내 글: 점 줄(10·50·90%)과 겹치지 않는 자리 */
+      #info{position:fixed;top:30%;left:50%;transform:translate(-50%,-50%);width:min(760px,90vw);font:18px/1.6 system-ui;color:#4b5563;text-align:center;word-break:keep-all}
+      #guide b{display:block;font-size:30px;color:#111827}
+      #note{margin-top:8px;font-weight:600;color:#b45309}
       /* 정보 상자는 보기만 한다: 마우스가 통과해서 아래 사이트를 그대로 누를 수 있다 */
       /* 크기를 고정한 칸에 줄마다 자리를 정해 두어 글자 길이·숫자가 바뀌어도 상자 크기가 변하지 않는다(넘치면 …) */
       #panel{position:fixed;bottom:14px;left:14px;width:min(640px,calc(100vw - 28px));box-sizing:border-box;border:1px solid #ffffff24;background:#142236;color:#fff;border-radius:9px;padding:10px 14px;font:13px/1.5 system-ui;font-variant-numeric:tabular-nums;display:grid;grid-template-columns:1fr 1fr 200px;column-gap:12px;align-items:center;pointer-events:none}
@@ -250,7 +256,7 @@
       #overlay .on{background:#176cff}
       .empty{border-radius:2vh;background:#ffffff08}
       </style>
-      <div id="veil"><div id="guide">${guideHtml(calibration?.fast)}</div><div id="progress"><div></div></div><svg id="path" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none" hidden><defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#9ca3af"/></marker></defs><line id="pathLine" stroke="#9ca3af" stroke-width="2.5" stroke-dasharray="7 6" stroke-linecap="round" marker-end="url(#arrow)"/></svg><div id="next"></div><div id="dot"></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
+      <div id="veil"><div id="spots"></div><div id="info"><div id="guide"></div><div id="note"></div></div><div id="dot"><div id="halo"></div></div><div id="choices" hidden><button id="use">그래도 사용</button><button id="retry">다시 보정</button></div></div>
       <div id="overlay" hidden></div>
       <div id="raw" hidden></div><div id="cursor" hidden></div><div id="target" hidden></div><div id="timer" hidden><div id="ring"></div><div id="timerLabel"></div></div>
       <div id="panel"><span id="eyes">눈 상태 준비 중</span><span id="mouth"></span><span id="quality"></span><span id="drift"></span><span id="filter"></span><span id="jitter"></span><span id="head"></span><span id="perf"></span><span id="status"></span><span id="eyesize"></span><canvas id="graph" width="200" height="50"></canvas></div>`;
@@ -262,7 +268,7 @@
     showFilterName();
     shadow.querySelector('#panel').classList.toggle('calibrating', !!calibration);
     applyInfo();
-    if (calibration) { showPoint(null); status('9점 보정 · 카메라 연결 대기 중…'); }
+    if (calibration) { openCalibration(); status('카메라 연결 대기 중…'); }
     else { shadow.querySelector('#veil').hidden = true; status('저장된 보정으로 계속합니다 · 어긋나면 확장 아이콘의 다시 보정을 누르세요.'); showDrift(); }
     timer = setInterval(() => {
       if (!running) return;
@@ -272,71 +278,59 @@
       }
     }, 100);
   }
-  // 보정 점 하나를 보여 준다. now가 null이면 첫 시선 결과가 올 때 시간을 재기 시작한다
-  // 크게 나타나 작아지는 점이 눈을 끌어당긴다. 작아지는 시간이 눈이 옮겨 가는 시간(CAL.settle_ms)이다
-  function shrinkDot() {
-    shadow.querySelector('#dot').animate([{transform: 'translate(-50%,-50%) scale(3)'}, {transform: 'translate(-50%,-50%) scale(1)'}], calibrationTiming().settle_ms);
+  // 보정 화면을 처음 모습으로 그린다: 번호 붙은 점 9개, 안내 글, 1번 자리에서 기다리는 초록 점
+  function openCalibration() {
+    const order = calibration.order;
+    shadow.querySelector('#spots').innerHTML = CALIBRATION_POINTS.map(([x, y], i) =>
+      `<div class="spot" style="left:${x * 100}vw;top:${y * 100}vh">${order.indexOf(i) + 1}</div>`).join('');
+    shadow.querySelector('#guide').innerHTML = guideHtml();
+    shadow.querySelector('#guide').hidden = false;
+    showPoint(null);
   }
-  // 이전 점에서 새 점으로 초록 점을 부드럽게 이동시킨다: 시선이 끊기지 않고 다음 자리를 예측해 따라가게 한다.
-  // 표본 수집이 시작되는 minSettle보다 조금 먼저 도착해 scale(1)로 가라앉으므로 따라 보기(pursuit) 잔여가 섞이지 않는다
-  function glideDot([px, py], [x, y]) {
-    const dx = (px - x) * 100, dy = (py - y) * 100;
-    const minSettle = calibration.fast && calibration.collector ? calibration.collector.minSettle : calibrationTiming().settle_ms;
-    const moveMs = Math.min(340, Math.max(240, minSettle - 40));
-    shadow.querySelector('#dot').animate([
-      {transform: `translate(calc(-50% + ${dx}vw), calc(-50% + ${dy}vh)) scale(1.2)`},
-      {transform: 'translate(-50%, -50%) scale(1.45)', offset: 0.68},
-      {transform: 'translate(-50%, -50%) scale(1)'},
-    ], {duration: moveMs, easing: 'cubic-bezier(0.16, 1, 0.3, 1)'});
+  // 초록 원이 서서히 줄어든다: 지금 점을 얼마나 더 보면 되는지 알려 준다. delay는 점이 움직이는 시간
+  function shrinkHalo(delay = 0) {
+    const timing = calibrationTiming();
+    const duration = calibration.fast ? calibration.collector.minSettle + Math.min(timing.min_collect_ms, timing.collect_ms) : timing.settle_ms + timing.collect_ms;
+    shadow.querySelector('#dot').classList.remove('waiting');
+    calibration.shrink?.cancel();
+    calibration.shrink = shadow.querySelector('#halo').animate([{transform: 'scale(1)'}, {transform: 'scale(.35)'}], {delay, duration, fill: 'forwards'});
   }
+  // 보정 점 하나를 보여 준다. now가 null이면 첫 시선 결과가 올 때 시간을 재기 시작한다.
+  // 점은 앞 번호에서 천천히(move_ms) 미끄러져 온다. shownAt은 도착하는 시각이라, 움직이는 동안의 기록은 time이 음수여서 버려진다
   function showPoint(now) {
-    calibration.shownAt = now;
     calibration.records = [];
-    const currentIndex = calibration.order[calibration.step];
-    const [x, y] = CALIBRATION_POINTS[currentIndex];
-    const prevIndex = calibration.step > 0 ? calibration.order[calibration.step - 1] : null;
-    const dot = shadow.querySelector('#dot');
-    dot.style.left = `${x * 100}vw`; dot.style.top = `${y * 100}vh`;
-    dot.classList.remove('collecting', 'locked');
+    const index = calibration.order[calibration.step], prev = calibration.order[calibration.step - 1];
+    const [x, y] = CALIBRATION_POINTS[index];
+    const moveMs = prev === undefined || prev === index ? 0 : calibrationTiming().move_ms;
+    calibration.shownAt = now === null ? null : now + moveMs;
+    // 한 바퀴 보정은 점마다 새 수집기: 눈이 가라앉기 전 기록은 버린다. records는 수집기의 배열을 그대로 쓴다
     if (calibration.fast) {
-      // 점마다 새 수집기: 눈이 따라붙기 전 기록은 버리고, 최근 기록이 안정되면 바로 잠근다. records는 수집기의 배열을 그대로 쓴다
       calibration.collector = new PointCollector([x, y], fastTiming(), {kind: collectorKind()});
       calibration.records = calibration.collector.records;
     }
-    if (prevIndex !== null && prevIndex !== currentIndex) glideDot(CALIBRATION_POINTS[prevIndex], [x, y]);
-    else shrinkDot();
-    // 다음 점 자리를 회색 점선 원으로, 이동 방향을 점선 화살표로 미리 보여 준다: 처음 쓰는 사용자도 점이 어디로 갈지 안다
-    // 같은 점을 한 번 더 볼 때(18단계 바퀴가 바뀔 때)는 원이 지금 점을 둘러싸서 "그대로 보라"는 뜻이 되고 화살표는 숨긴다
-    const next = calibration.order[calibration.step + 1];
-    const ring = shadow.querySelector('#next');
-    const pathEl = shadow.querySelector('#path');
-    ring.hidden = next === undefined; // 마지막 점에서는 다음이 없다
-    if (next === undefined) { pathEl.hidden = true; return; }
-    const [nx, ny] = CALIBRATION_POINTS[next];
-    ring.style.left = `${nx * 100}vw`; ring.style.top = `${ny * 100}vh`;
-    if (next === currentIndex) { pathEl.hidden = true; return; }
-    const x1 = x * innerWidth, y1 = y * innerHeight, x2 = nx * innerWidth, y2 = ny * innerHeight;
-    const dist = Math.hypot(x2 - x1, y2 - y1);
-    const startPad = 20, endPad = 28;
-    if (dist <= startPad + endPad + 4) { pathEl.hidden = true; return; }
-    const ux = (x2 - x1) / dist, uy = (y2 - y1) / dist;
-    const line = shadow.querySelector('#pathLine');
-    line.setAttribute('x1', (x1 + ux * startPad).toFixed(1));
-    line.setAttribute('y1', (y1 + uy * startPad).toFixed(1));
-    line.setAttribute('x2', (x2 - ux * endPad).toFixed(1));
-    line.setAttribute('y2', (y2 - uy * endPad).toFixed(1));
-    pathEl.hidden = false;
+    // 남은 차례에 다시 나오지 않는 점은 끝난 점(두 바퀴 보정은 두 번째 볼 때 끝난다)
+    shadow.querySelectorAll('.spot').forEach((spot, i) => {
+      if (!calibration.order.slice(calibration.step).includes(i)) { spot.classList.add('done'); spot.textContent = '✓'; }
+    });
+    const dot = shadow.querySelector('#dot');
+    dot.style.left = `${x * 100}vw`; dot.style.top = `${y * 100}vh`;
+    if (moveMs) {
+      const [px, py] = CALIBRATION_POINTS[prev];
+      dot.animate([{left: `${px * 100}vw`, top: `${py * 100}vh`}, {left: `${x * 100}vw`, top: `${y * 100}vh`}], {duration: moveMs, easing: 'ease-in-out'});
+    }
+    if (now === null) dot.classList.add('waiting'); else shrinkHalo(moveMs);
   }
   function calibrate(frame, now) {
     const timing = calibrationTiming(), order = calibration.order;
     if (calibration.shownAt === null) {
       // 카메라가 늦게 켜져도 첫 점 시간이 먼저 흐르지 않도록 첫 시선 결과에서 시계를 시작한다
       if (!Array.isArray(frame.gaze)) return;
-      if (now < calibration.createdAt + timing.settle_ms + timing.lead_ms) { status('곧 보정을 시작합니다 · 초록 점을 바라보세요'); return; }
+      if (now < calibration.createdAt + timing.lead_ms) { status('곧 시작합니다. 1번 초록 점을 봐 주세요'); return; }
       calibration.shownAt = now;
-      shrinkDot(); // 진짜 시작: 켤 때 한 번 줄어든 첫 점이 여기서 한 번 더 줄어들며 '이제 본다'를 알린다
+      shadow.querySelector('#guide').hidden = true;
+      shrinkHalo(); // 기다리며 뛰던 점이 줄어들기 시작하면 진짜 시작이다
     }
-    // record.time은 점이 나타난 뒤 촬영까지 걸린 시간. 눈이 아직 옮겨 가는 중인 앞부분은 버린다
+    // record.time은 점이 도착한 뒤 촬영까지 걸린 시간. 눈이 아직 옮겨 가는 중인 앞부분은 버린다
     const record = gazeRecord(frame, now, calibration.shownAt);
     const collector = calibration.collector;
     if (record && record.time >= (calibration.fast ? collector.minSettle : CAL.settle_ms)) {
@@ -344,20 +338,10 @@
       if (calibration.fast) collector.add(record); else calibration.records.push(record);
     }
     const elapsed = now - calibration.shownAt;
-    const bar = shadow.querySelector('#progress>div');
+    status(`시선 보정 중 · ${calibration.step + 1}/${order.length}`, true);
     if (calibration.fast) {
-      const state = collector.status(elapsed);
-      const progress = fastCalibrationProgress(calibration.step, elapsed, order.length, timing);
-      bar.style.width = `${progress.fraction * 100}%`;
-      // 시선을 모으는 중이면 빛, 시선이 안정되면(0.7 넘게) 초록 맥박
-      const dot = shadow.querySelector('#dot');
-      dot.classList.toggle('collecting', state.phase !== 'settling' && state.count > 0);
-      dot.classList.toggle('locked', state.phase !== 'settling' && state.stability > .7);
-      status(`시선 보정 중 · ${calibration.step + 1}/${order.length} · 남은 약 ${Math.max(1, Math.ceil(progress.remainingMs / 1000))}초 · 초록 점을 바라보세요`);
-      if (!state.done) return;
+      if (!collector.status(elapsed).done) return;
     } else {
-      status(`시선 보정 중 · ${calibration.step + 1}/${order.length} · 점이 작아지면 가운데를 바라보세요`);
-      bar.style.width = `${calibrationProgress(calibration.step, elapsed, order.length).fraction * 100}%`;
       // 눈을 감아 표본이 min_records보다 적으면 조금 더 기다리고, timeout_ms가 지나면 그래도 다음 점으로
       const enough = elapsed >= CAL.settle_ms + CAL.collect_ms && calibration.records.length >= CAL.min_records;
       if (!enough && elapsed < CAL.timeout_ms) return;
@@ -387,7 +371,7 @@
       return;
     }
     try {
-      // 빠른 보정: 처음과 끝이 같은 가운데 점이라 두 값의 차이로 그동안 쌓인 선형 흐름(drift)을 걷어낸다
+      // 처음과 끝이 같은 점인 순서에서만 두 값의 차이로 선형 흐름(drift)을 걷어낸다(지금의 1~9번 순서에서는 그대로 돌려준다)
       const steps = calibration.fast && cancelLinearDrift ? cancelLinearDrift(calibration.steps, calibration.order) : calibration.steps;
       model = fitPoseFromSteps(steps) || fitPoints(calibration.fast ? pointsFromSteps(steps) : calibration.points);
     } catch (error) { calibrationFailed(error.message); return; }
@@ -425,10 +409,10 @@
       return fitted || null;
     } catch { return null; }
   }
-  // 정보 상자를 보일지 정한다. 보정 중에는 안내(진행·얼굴 상태)라서 정보 표시를 꺼 두어도 보인다
+  // 정보 상자를 보일지 정한다. 보정 화면은 안내 글(#info)이 따로 있어 정보 표시를 켰을 때만 상자를 보인다
   function applyInfo() {
     if (!shadow) return;
-    shadow.querySelector('#panel').hidden = !showInfo && !calibration;
+    shadow.querySelector('#panel').hidden = !showInfo;
   }
   // 기록에 머리 상태 [기울기, 거리, 끄덕임, 돌림]와 홍채 위치를 붙인다: 사용 중 비교와 기록 분석용
   function annotate(record, frame) {
@@ -468,16 +452,18 @@
       // 학습은 끝났으니 버리지 않고, 오차를 보여 준 뒤 사용자가 계속할지 고르게 한다
       calibration.result = {rms, pixelRms};
       const message = `점 오차 약 ${pixelRms}px로 기준보다 큽니다. 그래도 사용하거나 다시 보정하세요.`;
-      shadow.querySelector('#guide').textContent = message;
-      shadow.querySelector('#dot').hidden = true;
-      shadow.querySelector('#next').hidden = true;
-      shadow.querySelector('#path').hidden = true;
-      shadow.querySelector('#progress').hidden = true;
+      showCalibrationMessage(message);
       shadow.querySelector('#choices').hidden = false;
-      status(message);
+      status(message, true);
       return;
     }
     finishCalibration({rms, pixelRms});
+  }
+  // 점을 모두 치우고 글만 남긴다(오차가 크거나 실패했을 때)
+  function showCalibrationMessage(message) {
+    const guide = shadow.querySelector('#guide');
+    guide.textContent = message; guide.hidden = false;
+    for (const id of ['#dot', '#spots']) shadow.querySelector(id).hidden = true;
   }
   function finishCalibration({rms, pixelRms}) {
     // 검증 오차만큼 후보 탐색 반경도 넓어지도록 모델 오차에 반영한다
@@ -490,19 +476,15 @@
     send({type: 'calibrated', model, layout});
     // 상태 줄은 다음 프레임에 바로 바뀌므로 보정 결과는 따로 계속 보여 준다
     shadow.querySelector('#quality').textContent = `보정 결과: 점 오차 약 ${pixelRms}px`;
-    status(`준비됨 · ${model.calibrationMode === 'fast' ? '빠른 보정' : '9점 보정'} · 점 오차 약 ${pixelRms}px · ${clickHint()}.`);
+    status(`준비됨 · ${model.calibrationMode === 'fast' ? '9점 보정' : '9점 두 바퀴 보정'} · 점 오차 약 ${pixelRms}px · ${clickHint()}.`);
   }
   function calibrationFailed(message) {
     running = false; clearInterval(timer); invalidate();
-    shadow.querySelector('#guide').textContent = message;
-    shadow.querySelector('#dot').hidden = true;
-    shadow.querySelector('#next').hidden = true;
-    shadow.querySelector('#path').hidden = true;
-    shadow.querySelector('#progress').hidden = true;
+    showCalibrationMessage(message);
     // 실패 화면에서 바로 다시 할 수 있게 다시 보정 버튼만 보여 준다
     shadow.querySelector('#choices').hidden = false;
     shadow.querySelector('#use').hidden = true;
-    status(message);
+    status(message, true);
     // Keep the session/camera alive so the retry button can start calibration again.
     send({type: 'calibrationInvalid'});
   }
@@ -1083,18 +1065,18 @@
       calibration.fast = useFastCalibration();
       calibration.order = calibration.fast ? calibrationOrder() : CALIBRATION_ORDER;
       calibration.collector = null;
-      shadow.querySelector('#guide').innerHTML = guideHtml(calibration.fast);
-      showPoint(calibration.shownAt);
+      const shownAt = calibration.shownAt;
+      openCalibration();
+      if (shownAt !== null) { shadow.querySelector('#guide').hidden = true; showPoint(shownAt); }
     }
   }
   // 보정 화면을 (다시) 띄운다: 임시로 이어 쓰던 보정이 settings가 오고 나서 쓸 수 없다고 밝혀졌을 때
   function beginCalibration() {
     calibration = newCalibration();
     shadow.querySelector('#veil').hidden = false;
-    shadow.querySelector('#guide').innerHTML = guideHtml(calibration.fast);
     shadow.querySelector('#panel').classList.add('calibrating');
     applyInfo(); showDrift();
-    showPoint(null); status('9점 보정 · 카메라 연결 대기 중…');
+    openCalibration(); status('카메라 연결 대기 중…');
   }
   function receive(message) {
     if (message.type === 'start') { start(message); return; }

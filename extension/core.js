@@ -18,11 +18,11 @@
   const SETTINGS = {
     click: {mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
     select: {dwell_ms: 300, switch_margin_px: 30, method: 'nearest', bayes_half_life_ms: 400, bayes_dwell_ms: 150, bayes_share: .35, bayes_sigma_px: 25, bayes_none_sigmas: 2},
-    // mode: 'fast'(점 10개, 시선이 안정되면 바로 넘어가는 빠른 보정) | 'standard'(점 9개 × 2바퀴 = 18단계).
-    // lead_ms·settle_ms·collect_ms·min_records·timeout_ms는 standard 18단계가 쓰는 값이다(fast는 fast_cal.js FAST_CAL_DEFAULTS를 쓴다).
+    // mode: 'fast'(점 9개를 한 번씩) | 'standard'(점 9개 × 2바퀴 = 18단계).
+    // 서버 설정이 오기 전 fast의 lead_ms·settle_ms·collect_ms·min_records·timeout_ms는 fast_cal.js FAST_CAL_DEFAULTS를 쓴다.
     // bottom_settle_ms·min_collect_ms·lock_records·lock_mad_rad·lock_mad_mm은 fast 전용이고 서버가 보내면 덮어쓴다
-    calibration: {lead_ms: 500, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06,
-      mode: 'fast', bottom_settle_ms: 500, min_collect_ms: 520, lock_records: 6, lock_mad_rad: .025, lock_mad_mm: 24},
+    calibration: {lead_ms: 2500, move_ms: 1000, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06,
+      mode: 'fast', bottom_settle_ms: 700, min_collect_ms: 800, lock_records: 6, lock_mad_rad: .025, lock_mad_mm: 24},
     scroll: {band: .25, min_px: 150, max_px: 1200},
     keyboard: {height: 75},
   };
@@ -63,7 +63,7 @@
   // 앞으로 한 바퀴 + 거꾸로 한 바퀴. 점마다 두 번 본 시각의 평균이 같아져서,
   // 시간이 지나며 천천히 밀리는 시선 값(드리프트)이 모든 점에 똑같이 더해진다 → 점 사이 관계가 틀어지지 않는다
   const CALIBRATION_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 7, 6, 5, 4, 3, 2, 1, 0];
-  // 보정 점 순서: 빠른 보정이면 10단계(가운데 → 9점 → 가운데), 아니면 18단계. 빠른 보정 모듈이 없으면 항상 18단계
+  // 보정 점 순서: 'fast'면 한 바퀴(9단계), 아니면 두 바퀴(18단계). fast_cal.js가 없으면 항상 18단계
   function calibrationOrder(cal = SETTINGS.calibration) {
     return cal?.mode === 'fast' && FastCalMod?.FAST_CALIBRATION_ORDER ? FastCalMod.FAST_CALIBRATION_ORDER : CALIBRATION_ORDER;
   }
@@ -110,7 +110,7 @@
     else delete chosen.gaze;
     return chosen;
   }
-  // 프레임 하나를 기록 {gaze, time}으로 바꾼다. gaze는 시선 모델(UniGaze)의 [좌우, 위아래] 각도 2개, time은 점이 나타난 뒤 촬영까지(ms). 쓸 수 없으면 null
+  // 프레임 하나를 기록 {gaze, time}으로 바꾼다. gaze는 시선 모델(UniGaze)의 [좌우, 위아래] 각도 2개, time은 점이 도착한 뒤 촬영까지(ms, 점이 움직이는 동안은 음수). 쓸 수 없으면 null
   function gazeRecord(frame, now, shownAt) {
     if (!frame.valid || frame.closed || frame.closing || frame.eyesReady === false) return null;
     if (!Array.isArray(frame.gaze) || frame.gaze.length !== 2 || !frame.gaze.every(Number.isFinite)) return null;
@@ -118,13 +118,6 @@
     if (!Number.isFinite(age) || age < 0 || age > 500) return null;
     // 결과가 도착한 때가 아니라 촬영한 때를 쓴다: 그사이 점이 이미 옮겨 갔을 수 있다
     return {gaze: frame.gaze, time: now - age - shownAt};
-  }
-  // 보정 진행바: 지금까지 본 점 수(step)와 지금 점에서 지난 시간(elapsed, ms)으로 전체 중 얼마나 했는지(0~1)와 남은 시간(ms)을 낸다.
-  // 점 하나는 settle_ms + collect_ms로 친다(눈을 감아 더 기다리는 점은 그 시간만큼 진행이 멈춘다)
-  function calibrationProgress(step, elapsed, count = CALIBRATION_ORDER.length, cal = SETTINGS.calibration) {
-    const pointMs = cal.settle_ms + cal.collect_ms;
-    const done = Math.min(count, Math.max(0, step) + Math.min(1, Math.max(0, elapsed) / pointMs));
-    return {fraction: done / count, remainingMs: (count - done) * pointMs};
   }
   function median(values) {
     const sorted = [...values].sort((a, b) => a - b);
@@ -601,7 +594,7 @@
   function distanceToRect(x, y, rect) {
     return Math.hypot(Math.max(rect[0] - x, 0, x - rect[0] - rect[2]), Math.max(rect[1] - y, 0, y - rect[1] - rect[3]));
   }
-  const core = {GAZE_INPUTS, gazeInput, selectGaze, calibrationOrder, predictFrame, POSE_FILTER_NAME, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
+  const core = {GAZE_INPUTS, gazeInput, selectGaze, calibrationOrder, predictFrame, POSE_FILTER_NAME, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
   // 선택 모듈을 (다시) 연결한다. 맨 위 프레임에는 manifest content_scripts가 core.js를 먼저 넣고 worker.js가 나중에 모듈들을 주입하므로
   // (core.js는 두 번째부터 위의 guard로 바로 끝난다) content.js가 시작할 때 이 함수를 불러 늦게 들어온 모듈을 붙인다
   function refreshModules() {
@@ -611,7 +604,7 @@
     PoseFilterMod = loadHelper('./pose_filter.js', 'GazePoseFilter');
     const optional = {
       FAST_CALIBRATION_ORDER: FastCalMod?.FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS: FastCalMod?.FAST_CAL_DEFAULTS, PointCollector: FastCalMod?.PointCollector,
-      robustPointSummary: FastCalMod?.robustPointSummary, cancelLinearDrift: FastCalMod?.cancelLinearDrift, fastCalibrationProgress: FastCalMod?.fastCalibrationProgress,
+      robustPointSummary: FastCalMod?.robustPointSummary, cancelLinearDrift: FastCalMod?.cancelLinearDrift,
       fitPoseModel: PoseMod?.fitPoseModel, predictPoseModel: PoseMod?.predictPoseModel, refitPoseWithClicks: PoseMod?.refitPoseWithClicks,
       poseSample: PoseMod?.poseSample, PoseStabilizer: PoseMod?.PoseStabilizer, PoseAdaptiveFilter: PoseFilterMod?.PoseAdaptiveFilter,
       adaptiveEyeRange: SmallEyeMod?.adaptiveEyeRange, DebouncedEyeWarning: SmallEyeMod?.DebouncedEyeWarning,

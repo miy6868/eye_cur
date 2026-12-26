@@ -1,7 +1,11 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const FastCal = require('../extension/fast_cal.js');
-const {FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS, PointCollector, robustPointSummary, cancelLinearDrift, fastCalibrationProgress} = FastCal;
+const {FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS, PointCollector, robustPointSummary, cancelLinearDrift} = FastCal;
+// 처음과 끝이 같은 점인 순서: 선형 흐름 제거(cancelLinearDrift) 테스트용. 기본 순서(1~9번)는 끝점이 달라 흐름을 걷어내지 않는다
+const LOOP_ORDER = [4, 1, 2, 3, 8, 7, 6, 5, 0, 4];
+// PointCollector 상태 테스트용 시간: 일찍 잠금과 끝까지 모으기를 구분하려고 기본값과 달리 min_collect_ms < collect_ms로 둔다
+const TIMING = {settle_ms: 380, bottom_settle_ms: 500, collect_ms: 720, min_collect_ms: 520, timeout_ms: 1800};
 
 // 시드 고정 난수(mulberry32): 테스트가 매번 같은 잡음으로 돈다
 function rng(seed) {
@@ -38,66 +42,53 @@ function rodrigues(axis, angle) {
     t * x * z - s * y, t * y * z + s * x, t * z * z + c];
 }
 
-test('상수: 순서는 가운데에서 위→시계방향 외곽 한 바퀴→가운데로 끝나는 10단계, 기본값은 명세와 같다', () => {
-  assert.deepEqual(FAST_CALIBRATION_ORDER, [4, 1, 2, 3, 8, 7, 6, 5, 0, 4]);
-  assert.equal(FAST_CALIBRATION_ORDER[0], FAST_CALIBRATION_ORDER[9]);
-  assert.deepEqual(new Set(FAST_CALIBRATION_ORDER), new Set([0, 1, 2, 3, 4, 5, 6, 7, 8]));
-  assert.deepEqual(FAST_CAL_DEFAULTS, {lead_ms: 350, settle_ms: 380, bottom_settle_ms: 500, collect_ms: 720, min_collect_ms: 520, min_records: 6, lock_records: 6, timeout_ms: 1800, lock_mad_rad: 0.025, lock_mad_mm: 24});
+test('상수: 순서는 1번부터 9번까지 한 번씩, 점마다 머무는 시간은 일정하다', () => {
+  assert.deepEqual(FAST_CALIBRATION_ORDER, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(FAST_CAL_DEFAULTS.min_collect_ms, FAST_CAL_DEFAULTS.collect_ms);
+  assert.equal(FAST_CAL_DEFAULTS.bottom_settle_ms, FAST_CAL_DEFAULTS.settle_ms);
+  assert.ok(FAST_CAL_DEFAULTS.timeout_ms > FAST_CAL_DEFAULTS.settle_ms + FAST_CAL_DEFAULTS.collect_ms);
   assert.equal(globalThis.GazeFastCal, FastCal);
-  assert.deepEqual(Object.keys(FastCal).sort(), ['FAST_CALIBRATION_ORDER', 'FAST_CAL_DEFAULTS', 'PointCollector', 'cancelLinearDrift', 'fastCalibrationProgress', 'robustPointSummary']);
+  assert.deepEqual(Object.keys(FastCal).sort(), ['FAST_CALIBRATION_ORDER', 'FAST_CAL_DEFAULTS', 'PointCollector', 'cancelLinearDrift', 'robustPointSummary']);
 });
 
-test('빠른 보정 경로는 가운데를 건너뛰지 않고 외곽을 인접한 점으로 한 바퀴 돈다', () => {
+test('점은 왼쪽 위에서 시작해 늘 바로 옆 점으로만 움직인다(대각선·건너뛰기 없음)', () => {
   const {CALIBRATION_POINTS} = require('../extension/core.js');
-  const perimeter = FAST_CALIBRATION_ORDER.slice(1, 9);
-  for (let i = 0; i < perimeter.length - 1; i++) {
-    const a = CALIBRATION_POINTS[perimeter[i]], b = CALIBRATION_POINTS[perimeter[i + 1]];
-    const dist = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    assert.ok(dist <= 0.41, `외곽 ${perimeter[i]}→${perimeter[i + 1]} 거리가 너무 큼: ${dist.toFixed(3)}`);
-  }
-  assert.ok(!perimeter.includes(4), '외곽 순회 중 가운데점을 다시 거치거나 건너뛰지 않는다');
-  // 시계방향 확인: 1(상중)→2(우상)→3(우중)→8(우하)→7(하중)→6(좌하)→5(좌중)→0(좌상)
-  const cross = (a, b) => (a[0] - 0.5) * (b[1] - 0.5) - (a[1] - 0.5) * (b[0] - 0.5);
-  for (let i = 0; i < perimeter.length - 1; i++) {
-    assert.ok(cross(CALIBRATION_POINTS[perimeter[i]], CALIBRATION_POINTS[perimeter[i + 1]]) > 0, `시계방향이어야 함: ${perimeter[i]}→${perimeter[i + 1]}`);
+  const path = FAST_CALIBRATION_ORDER.map(i => CALIBRATION_POINTS[i]);
+  assert.deepEqual(path[0], [.1, .1]);
+  for (let i = 1; i < path.length; i++) {
+    const dx = Math.abs(path[i][0] - path[i - 1][0]), dy = Math.abs(path[i][1] - path[i - 1][1]);
+    close(dx + dy, .4, 1e-9, `${i}→${i + 1}`);
+    assert.ok(dx < 1e-9 || dy < 1e-9, `${i}→${i + 1}은 가로나 세로로만 움직여야 한다`);
   }
 });
 
-test('전형적인 10단계 합성 보정(lead 포함, 9~10Hz 프레임)이 12초 안에 끝난다', () => {
+test('9점 합성 보정(9~10Hz 프레임): 점마다 비슷한 시간 머물고, 움직이는 동안의 기록은 쓰지 않는다', () => {
   const random = rng(7);
-  let clock = FAST_CAL_DEFAULTS.lead_ms;        // 첫 점이 나타나기 전 lead_ms
-  let nextFrame = clock + 40;                   // 프레임 도착 시각(간격 95~110ms ≈ 9~10Hz)
-  const phases = [], summaries = [];
+  const cal = FAST_CAL_DEFAULTS;
+  let clock = cal.lead_ms, nextFrame = clock + 40;
+  const stays = [];
   FAST_CALIBRATION_ORDER.forEach((index, step) => {
-    const shownAt = clock;
+    const arrivedAt = clock + (step ? cal.move_ms : 0);   // content.js showPoint와 같다: 시간은 도착한 때부터 잰다
     const collector = new PointCollector(targetOf(index));
-    let finished = null;
-    while (!finished) {
-      const time = nextFrame - shownAt;
-      // 점이 나타난 직후 ~250ms는 눈이 이동하는 중이라 크게 벗어난 값(어차피 settle 구간에서 버려진다)
-      const lag = time < 250 ? 0.18 * (1 - time / 250) : 0;
-      const [gx, gy] = trueGaze(index);
+    const [gx, gy] = trueGaze(index);
+    let status = {done: false};
+    while (!status.done) {
+      const time = nextFrame - arrivedAt;
+      const lag = time < 250 ? 0.18 : 0;                  // 따라오는 중·막 도착한 때는 크게 벗어난 값
       collector.add({gaze: [gx + lag + (random() - 0.5) * 0.01, gy + (random() - 0.5) * 0.01], time});
-      const status = collector.status(time);
-      if (status.done) finished = {status, at: nextFrame};
+      status = collector.status(time);
+      clock = nextFrame;
       nextFrame += 95 + random() * 15;
     }
-    phases.push(finished.status.phase);
-    clock = finished.at;
-    summaries.push(robustPointSummary(collector.records));
-    assert.ok(finished.status.count >= 4, `step ${step} 기록 수 ${finished.status.count}`);
+    stays.push(clock - arrivedAt);
+    assert.equal(status.phase, 'locked');
+    assert.ok(collector.records.every(r => r.time >= cal.settle_ms));
+    const summary = robustPointSummary(collector.records);
+    close(summary.gaze[0], gx, 0.01, `step ${step} x`);
+    close(summary.gaze[1], gy, 0.01, `step ${step} y`);
   });
-  if (process.env.FAST_CAL_DEBUG) console.log(Math.round(clock), phases.join());
-  assert.ok(clock <= 12000, `전체 ${clock}ms`);
-  assert.ok(clock < 26600 * 0.45, `예전 26.6초보다 55% 넘게 빨라야 한다: ${clock}ms`);
-  assert.ok(phases.every(p => p === 'locked' || p === 'collecting'), phases.join());
-  assert.ok(phases.filter(p => p === 'locked').length >= 8, `대부분 일찍 잠겨야 한다: ${phases.join()}`);
-  // 모은 값이 참 시선 근처
-  summaries.forEach((s, step) => {
-    const [gx, gy] = trueGaze(FAST_CALIBRATION_ORDER[step]);
-    close(s.gaze[0], gx, 0.01, `step ${step} x`);
-    close(s.gaze[1], gy, 0.01, `step ${step} y`);
-  });
+  assert.ok(Math.max(...stays) - Math.min(...stays) <= 120, `머무는 시간 차이는 프레임 하나 안쪽: ${stays.map(Math.round)}`);
+  assert.ok(clock > 20000 && clock < 28000, `전체 ${Math.round(clock)}ms`);
 });
 
 test('robustPointSummary: MAD 이상치(순간 시선 이탈)를 버리고 선택 필드를 중앙값으로 보존한다', () => {
@@ -218,7 +209,7 @@ test('robustPointSummary: 퇴화한 normRotation은 잘못된 회전을 내보�
 });
 
 test('PointCollector: 맨 아랫줄은 bottom_settle_ms만큼 더 기다리고 그 전 기록은 버린다', () => {
-  const top = new PointCollector([0.5, 0]), middle = new PointCollector([0.5, 0.5]), edge = new PointCollector([0.5, 0.74]), bottom = new PointCollector([0.5, 0.75]), low = new PointCollector([0.5, 1]);
+  const top = new PointCollector([0.5, 0], TIMING), middle = new PointCollector([0.5, 0.5], TIMING), edge = new PointCollector([0.5, 0.74], TIMING), bottom = new PointCollector([0.5, 0.75], TIMING), low = new PointCollector([0.5, 1], TIMING);
   assert.equal(top.minSettle, 380);
   assert.equal(middle.minSettle, 380);
   assert.equal(edge.minSettle, 380);
@@ -235,10 +226,10 @@ test('PointCollector: 맨 아랫줄은 bottom_settle_ms만큼 더 기다리고 �
   assert.equal(bottom.status(499).phase, 'settling');
   assert.equal(bottom.status(500).phase, 'collecting');
   // 설정으로 바꿀 수 있다
-  assert.equal(new PointCollector([0, 1], {bottom_settle_ms: 650}).minSettle, 650);
+  assert.equal(new PointCollector([0, 1], {...TIMING, bottom_settle_ms: 650}).minSettle, 650);
   // 같은 프레임 간격에서 아랫줄이 더 늦게 잠긴다
   const lockTime = target => {
-    const c = new PointCollector(target);
+    const c = new PointCollector(target, TIMING);
     for (let time = 20; time < 3000; time += 100) {
       c.add({gaze: [0.1, 0.1], time});
       if (c.status(time).done) return time;
@@ -250,7 +241,7 @@ test('PointCollector: 맨 아랫줄은 bottom_settle_ms만큼 더 기다리고 �
 });
 
 test('PointCollector.add: 잘못된 기록은 무시한다', () => {
-  const c = new PointCollector([0.5, 0.5]);
+  const c = new PointCollector([0.5, 0.5], TIMING);
   for (const bad of [null, undefined, {}, {gaze: [0, 0]}, {time: 600}, {time: NaN, gaze: [0, 0]}, {time: 600, gaze: [0]}, {time: 600, gaze: [0, 0, 0]}, {time: 600, gaze: [NaN, 0]}, {time: 600, gaze: [0, Infinity]}, {time: 600, gaze: 'ab'}]) {
     assert.equal(c.add(bad), false);
   }
@@ -262,14 +253,14 @@ test('PointCollector.add: 잘못된 기록은 무시한다', () => {
 test('PointCollector.status: 일찍 잠금 / 끝까지 모으기 / 시간 초과 단계', () => {
   const feed = (c, times, gazeAt) => times.forEach(time => c.add({gaze: gazeAt(time), time}));
   // 안정: 380 + 520 = 900 이전에는 잠그지 않고, 그 뒤 첫 확인에서 잠근다
-  const stable = new PointCollector([0.5, 0.5]);
+  const stable = new PointCollector([0.5, 0.5], TIMING);
   feed(stable, [400, 480, 560, 640, 720, 800], () => [0.1, 0.1]);
   const early = stable.status(899);
   assert.deepEqual([early.phase, early.done, early.count], ['collecting', false, 6]);
   assert.equal(early.stability, 1);
   assert.deepEqual(stable.status(900), {phase: 'locked', done: true, stability: 1, count: 6});
   // 흔들림: 안정이 아니라 잠그지 않고, 380 + 720 = 1100에 끝까지 모아서 넘어간다
-  const shaky = new PointCollector([0.5, 0.5]);
+  const shaky = new PointCollector([0.5, 0.5], TIMING);
   feed(shaky, [400, 480, 560, 640, 720, 800], t => [t % 160 === 0 ? 0.3 : -0.3, t % 160 === 0 ? 0.3 : -0.3]);
   assert.equal(shaky.isStable(), false);
   const waiting = shaky.status(900);
@@ -278,7 +269,7 @@ test('PointCollector.status: 일찍 잠금 / 끝까지 모으기 / 시간 초과
   assert.deepEqual([shaky.status(1099).phase, shaky.status(1099).done], ['collecting', false]);
   assert.deepEqual([shaky.status(1100).phase, shaky.status(1100).done], ['collecting', true]);
   // 잠그려면 lock_records개 이상 필요: 5개만 있으면 안정이어도 일찍 잠그지 않는다(min_records 6도 못 채워 timeout까지 기다린다)
-  const few = new PointCollector([0.5, 0.5]);
+  const few = new PointCollector([0.5, 0.5], TIMING);
   feed(few, [400, 500, 600, 700, 800], () => [0.1, 0.1]);
   assert.equal(few.isStable(), false);
   assert.equal(few.status(900).done, false);
@@ -288,7 +279,7 @@ test('PointCollector.status: 일찍 잠금 / 끝까지 모으기 / 시간 초과
 
 test('PointCollector: 눈 깜빡임으로 기록이 없거나 모자라면 timeout_ms까지 기다린다', () => {
   // 깜빡임 동안 gazeRecord가 null이라 add가 불리지 않는 경우
-  const none = new PointCollector([0.5, 0.5]);
+  const none = new PointCollector([0.5, 0.5], TIMING);
   for (const elapsed of [0, 379, 400, 700, 1100, 1500, 1799]) {
     const s = none.status(elapsed);
     assert.equal(s.done, false, `elapsed ${elapsed}`);
@@ -297,25 +288,25 @@ test('PointCollector: 눈 깜빡임으로 기록이 없거나 모자라면 timeo
   }
   assert.deepEqual(none.status(1800), {phase: 'timeout', done: true, stability: 0, count: 0});
   // 유효한 기록이 몇 개뿐(min_records 미만)이면 시간이 다 차도 안 끝나고 timeout에서 끝난다
-  const sparse = new PointCollector([0.5, 0.5]);
+  const sparse = new PointCollector([0.5, 0.5], TIMING);
   sparse.add({gaze: [0.1, 0.1], time: 420}); sparse.add({gaze: [0.1, 0.1], time: 450});
   sparse.add({gaze: [NaN, 0.1], time: 500});   // 깜빡이는 순간의 잘못된 값
   assert.equal(sparse.status(1100).done, false);
   assert.equal(sparse.status(1799).done, false);
   assert.deepEqual([sparse.status(1800).phase, sparse.status(1800).done, sparse.status(1800).count], ['timeout', true, 2]);
   // 깜빡임이 아랫줄 settle을 넘겨 늦게 끝나도 timeout 전에는 그대로 기다린다
-  const late = new PointCollector([0.5, 1]);
+  const late = new PointCollector([0.5, 1], TIMING);
   late.add({gaze: [0.1, 0.1], time: 1300});
   assert.equal(late.status(1500).done, false);
   assert.equal(late.status(1800).phase, 'timeout');
   // timeout_ms 설정
-  assert.equal(new PointCollector([0.5, 0.5], {timeout_ms: 1000}).status(1000).phase, 'timeout');
+  assert.equal(new PointCollector([0.5, 0.5], {...TIMING, timeout_ms: 1000}).status(1000).phase, 'timeout');
 });
 
 test('PointCollector.isStable: rad와 mm 평면 크기를 자동으로 가른다', () => {
   const random = rng(5);
   const build = (center, jitter, n = 6) => {
-    const c = new PointCollector([0.5, 0.5]);
+    const c = new PointCollector([0.5, 0.5], TIMING);
     for (let i = 0; i < n; i++) c.add({time: 400 + i * 100, gaze: [center[0] + (random() - 0.5) * 2 * jitter, center[1] + (random() - 0.5) * 2 * jitter]});
     return c;
   };
@@ -343,28 +334,28 @@ test('PointCollector.isStable: rad와 mm 평면 크기를 자동으로 가른다
   assert.equal(build([0.1, 0.1], 0, 5).isStable(), false);
   assert.equal(build([0.1, 0.1], 0, 6).isStable(), true);
   // 최근 6개만 본다: 앞쪽의 큰 흔들림은 상관없다
-  const recovered = new PointCollector([0.5, 0.5]);
+  const recovered = new PointCollector([0.5, 0.5], TIMING);
   [[0.4, 0.4], [-0.3, 0.3], [0.1, 0.1], [0.1, 0.1], [0.1, 0.1], [0.1, 0.1], [0.1, 0.1], [0.1, 0.1]].forEach((gaze, i) => recovered.add({gaze, time: 400 + i * 80}));
   assert.equal(recovered.isStable(), true);
   // 한 프레임만 튄 것은 MAD가 견딘다
-  const single = new PointCollector([0.5, 0.5]);
+  const single = new PointCollector([0.5, 0.5], TIMING);
   [[0.1, 0.1], [0.1, 0.1], [0.45, 0.4], [0.1, 0.1], [0.1, 0.1], [0.1, 0.1]].forEach((gaze, i) => single.add({gaze, time: 400 + i * 80}));
   assert.equal(single.isStable(), true);
 });
 
 test('PointCollector: options.kind로 status의 안정 판정 단위를 정한다', () => {
-  const c = new PointCollector([0.5, 0.5], {}, {kind: 'rad'});
+  const c = new PointCollector([0.5, 0.5], TIMING, {kind: 'rad'});
   [0, 1, 2, 3, 4, 5].forEach(i => c.add({gaze: [320 + i * 3, 210], time: 400 + i * 80}));
   assert.equal(c.status(900).phase, 'collecting');   // rad 문턱이라 mm 값은 안정이 아님
-  const auto = new PointCollector([0.5, 0.5]);
+  const auto = new PointCollector([0.5, 0.5], TIMING);
   [0, 1, 2, 3, 4, 5].forEach(i => auto.add({gaze: [320 + i * 3, 210], time: 400 + i * 80}));
   assert.equal(auto.status(900).phase, 'locked');
 });
 
 test('cancelLinearDrift: rad·mm 필드의 선형 흐름을 걷어내고 입력은 바꾸지 않는다', () => {
-  const n = FAST_CALIBRATION_ORDER.length;
+  const n = LOOP_ORDER.length;
   const driftRad = [0.06, -0.04], driftMm = [55, -40];
-  const make = withDrift => FAST_CALIBRATION_ORDER.map((index, i) => {
+  const make = withDrift => LOOP_ORDER.map((index, i) => {
     const [gx, gy] = trueGaze(index);
     const f = withDrift ? i / (n - 1) : 0;
     return {
@@ -379,7 +370,7 @@ test('cancelLinearDrift: rad·mm 필드의 선형 흐름을 걷어내고 입력�
   const clean = make(false), drifted = make(true);
   const snapshot = JSON.stringify(drifted);
   const frozen = Object.freeze(drifted.map(s => Object.freeze(s)));
-  const out = cancelLinearDrift(frozen);
+  const out = cancelLinearDrift(frozen, LOOP_ORDER);
   assert.equal(JSON.stringify(drifted), snapshot);   // 입력 불변
   assert.notEqual(out, frozen);
   assert.equal(out.length, n);
@@ -403,22 +394,22 @@ test('cancelLinearDrift: rad·mm 필드의 선형 흐름을 걷어내고 입력�
 
 test('cancelLinearDrift: 흐름이 없거나 잡음뿐인 데이터는 건드리지 않는다', () => {
   const random = rng(21);
-  const make = (noise, plane) => FAST_CALIBRATION_ORDER.map(index => {
+  const make = (noise, plane) => LOOP_ORDER.map(index => {
     const [gx, gy] = trueGaze(index);
     return {gaze: [gx + (random() - 0.5) * noise, gy + (random() - 0.5) * noise], gazePlane: [plane * gx + 100 + (random() - 0.5) * noise * 400, plane * gy + 60 + (random() - 0.5) * noise * 400], count: 5};
   });
   // 정확히 흐름 0
   const zero = make(0, 200);
-  assert.deepEqual(cancelLinearDrift(zero), zero);
+  assert.deepEqual(cancelLinearDrift(zero, LOOP_ORDER), zero);
   // 작은 잡음(앵커 차이 0.004 rad, 약 1.6 mm): 그대로
   const tiny = make(0.004, 200);
   tiny[9].gaze = [tiny[0].gaze[0] + 0.004, tiny[0].gaze[1] - 0.003];
   tiny[9].gazePlane = [tiny[0].gazePlane[0] + 3, tiny[0].gazePlane[1] - 2];
-  assert.deepEqual(cancelLinearDrift(tiny), tiny);
+  assert.deepEqual(cancelLinearDrift(tiny, LOOP_ORDER), tiny);
   // 문턱 바로 위의 흐름은 부분만 걷어낸다(0 < shrink < 1): 0과 완전 보정 사이
   const mid = make(0, 200);
   mid[9].gaze = [mid[0].gaze[0] + 0.02, mid[0].gaze[1]];
-  const midOut = cancelLinearDrift(mid);
+  const midOut = cancelLinearDrift(mid, LOOP_ORDER);
   const full = midOut[9].gaze[0] - mid[9].gaze[0];
   assert.ok(full < 0 && full > -0.01 - 1e-9, `부분 보정 ${full}`);   // 완전 보정이면 -0.01
   assert.ok(Math.abs(full) > 1e-6);
@@ -427,58 +418,24 @@ test('cancelLinearDrift: 흐름이 없거나 잡음뿐인 데이터는 건드리
 test('cancelLinearDrift: 조건이 맞지 않으면 값을 바꾸지 않고 복사본을 돌려준다', () => {
   const s = i => ({gaze: [0.1 * i, 0], gazePlane: [100 * i, 0]});
   const nine = Array.from({length: 9}, (_, i) => s(i));
-  const outNine = cancelLinearDrift(nine);
+  const outNine = cancelLinearDrift(nine, LOOP_ORDER);
   assert.deepEqual(outNine, nine);
   assert.notEqual(outNine, nine);
   const ten = Array.from({length: 10}, (_, i) => s(i));
   assert.deepEqual(cancelLinearDrift(ten, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]), ten);   // 처음과 끝이 다른 점
   assert.deepEqual(cancelLinearDrift([s(1)], [4]), [s(1)]);                         // 단계 2개 미만
   const missing = [...ten]; missing[0] = null;
-  assert.deepEqual(cancelLinearDrift(missing), missing);
+  assert.deepEqual(cancelLinearDrift(missing, LOOP_ORDER), missing);
   const invalid = ten.map(x => ({...x})); invalid[9].gaze = [NaN, 0];
-  assert.deepEqual(cancelLinearDrift(invalid), invalid);
-  assert.deepEqual(cancelLinearDrift(undefined), []);
+  assert.deepEqual(cancelLinearDrift(invalid, LOOP_ORDER), invalid);
+  assert.deepEqual(cancelLinearDrift(undefined, LOOP_ORDER), []);
   // 한쪽 앵커에만 있는 필드는 건드리지 않는다
   const partial = Array.from({length: 10}, (_, i) => ({gaze: [0.1, 0.1 + 0.01 * i]}));
   partial[0].gazePlane = [100, 100];
-  assert.deepEqual(cancelLinearDrift(partial).map(x => x.gazePlane), partial.map(x => x.gazePlane));
+  assert.deepEqual(cancelLinearDrift(partial, LOOP_ORDER).map(x => x.gazePlane), partial.map(x => x.gazePlane));
   // 단계 2개짜리도 동작: [4, 4] 앵커만
   const pair = cancelLinearDrift([{gaze: [0, 0]}, {gaze: [0.1, 0]}], [4, 4]);
   close(pair[0].gaze[0], 0.05, 1e-12); close(pair[1].gaze[0], 0.05, 1e-12);
-});
-
-test('fastCalibrationProgress: 단조 증가, 0~1 범위, 현실적인 총 시간(약 8~12초)', () => {
-  const start = fastCalibrationProgress(0, 0);
-  assert.equal(start.fraction, 0);
-  assert.ok(start.remainingMs >= 8000 && start.remainingMs <= 12000, `총 ${start.remainingMs}ms`);
-  const end = fastCalibrationProgress(10, 0);
-  assert.equal(end.fraction, 1);
-  assert.equal(end.remainingMs, 0);
-  let previous = {fraction: -1, remainingMs: Infinity};
-  for (let step = 0; step < 10; step++) {
-    for (let elapsed = 0; elapsed <= 1200; elapsed += 50) {
-      const now = fastCalibrationProgress(step, elapsed);
-      assert.ok(now.fraction >= 0 && now.fraction <= 1);
-      assert.ok(now.remainingMs >= 0);
-      assert.ok(now.fraction >= previous.fraction - 1e-12, `fraction ${step}/${elapsed}`);
-      assert.ok(now.remainingMs <= previous.remainingMs + 1e-9, `remaining ${step}/${elapsed}`);
-      previous = now;
-    }
-  }
-  // 범위 밖·잘못된 입력도 안전
-  for (const [step, elapsed] of [[-3, -100], [99, 99999], [NaN, NaN], [4, Infinity]]) {
-    const p = fastCalibrationProgress(step, elapsed);
-    assert.ok(p.fraction >= 0 && p.fraction <= 1);
-    assert.ok(p.remainingMs >= 0 && Number.isFinite(p.remainingMs));
-  }
-  // 점 하나에서 오래 걸리면 그 점의 진행이 멈춘다(다음 점으로 넘어가지 않는다)
-  const stalled = fastCalibrationProgress(3, 60000);
-  assert.equal(stalled.fraction, 0.4);
-  // 설정을 반영: 기다림이 길수록 남은 시간이 늘어난다
-  assert.ok(fastCalibrationProgress(0, 0, 10, {settle_ms: 800}).remainingMs > start.remainingMs);
-  // 점 수에 비례
-  close(fastCalibrationProgress(0, 0, 5).remainingMs, start.remainingMs / 2, 1e-6);
-  assert.equal(fastCalibrationProgress(5, 0).fraction, 0.5);
 });
 
 // 백엔드가 눈마다 보낼 때 lidToIris는 [왼쪽, 오른쪽] 배열이다: 숫자로만 보고 버리지 않고 성분별 중앙값으로 합친다(숫자 하나일 때의 결과는 위 테스트와 같다)

@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, calibrationProgress, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -84,15 +84,6 @@ test('calibration visits each of the 9 points twice, forward then backward', () 
     assert.equal(steps.length, 2);
     assert.equal((steps[0] + steps[1]) / 2, 8.5);
   }
-});
-
-test('calibration progress counts finished points and time in the current point', () => {
-  const cal = {settle_ms: 800, collect_ms: 600};
-  assert.deepEqual(calibrationProgress(0, 0, 18, cal), {fraction: 0, remainingMs: 18 * 1400});
-  assert.equal(calibrationProgress(9, 700, 18, cal).fraction, 9.5 / 18);
-  // 눈을 감아 점이 길어져도 그 점 몫을 넘지 않는다
-  assert.equal(calibrationProgress(17, 5000, 18, cal).fraction, 1);
-  assert.equal(calibrationProgress(17, 5000, 18, cal).remainingMs, 0);
 });
 
 test('median of a point ignores a stray frame', () => {
@@ -543,11 +534,11 @@ function withGazeInput(value, run) {
   try { return run(); } finally { SETTINGS.calibration.gaze_input = saved; }
 }
 
-test('calibrationOrder gives the 10-step fast order by default and the 18-step order in standard mode', () => {
+test('calibrationOrder gives the 9-step fast order by default and the 18-step order in standard mode', () => {
   assert.equal(SETTINGS.calibration.mode, 'fast');
   assert.deepEqual(core.calibrationOrder(), FastCal.FAST_CALIBRATION_ORDER);
   assert.equal(core.calibrationOrder(), core.FAST_CALIBRATION_ORDER);
-  assert.equal(core.calibrationOrder().length, 10);
+  assert.equal(core.calibrationOrder().length, 9);
   assert.equal(core.calibrationOrder({mode: 'standard'}), CALIBRATION_ORDER);
   assert.equal(core.calibrationOrder({mode: 'bogus'}), CALIBRATION_ORDER);
   // 9점과 18단계 순서 상수는 그대로다
@@ -559,7 +550,7 @@ test('calibrationOrder gives the 10-step fast order by default and the 18-step o
     configure({calibration: {mode: 'standard'}});
     assert.equal(core.calibrationOrder(), CALIBRATION_ORDER);
     configure({calibration: {mode: 'fast'}});
-    assert.equal(core.calibrationOrder().length, 10);
+    assert.equal(core.calibrationOrder().length, 9);
   } finally { SETTINGS.calibration.mode = saved; }
 });
 
@@ -568,14 +559,14 @@ test('fast calibration keys come from the server settings only when they have th
   try {
     configure({calibration: {bottom_settle_ms: 600, min_collect_ms: '9', lock_records: 5, lock_mad_rad: .03, lock_mad_mm: 30}});
     assert.equal(SETTINGS.calibration.bottom_settle_ms, 600);
-    assert.equal(SETTINGS.calibration.min_collect_ms, 520);
+    assert.equal(SETTINGS.calibration.min_collect_ms, saved.min_collect_ms);
     assert.equal(SETTINGS.calibration.lock_records, 5);
     assert.equal(SETTINGS.calibration.lock_mad_rad, .03);
     assert.equal(SETTINGS.calibration.lock_mad_mm, 30);
   } finally { configure({calibration: saved}); }
   assert.equal(SETTINGS.calibration.lock_records, 6);
   // 빠른 보정이 쓰는 모든 키를 SETTINGS가 갖고 있다: 이름이 어긋나면 서버 값이 무시된다
-  for (const key of ['bottom_settle_ms', 'min_collect_ms', 'lock_records', 'lock_mad_rad', 'lock_mad_mm']) assert.ok(key in SETTINGS.calibration && key in FastCal.FAST_CAL_DEFAULTS, key);
+  for (const key of ['move_ms', 'bottom_settle_ms', 'min_collect_ms', 'lock_records', 'lock_mad_rad', 'lock_mad_mm']) assert.ok(key in SETTINGS.calibration && key in FastCal.FAST_CAL_DEFAULTS, key);
 });
 
 test('selectGaze pose keeps the normalized gaze and prefers eye plane, then plane, then the original gaze', () => {
@@ -686,7 +677,7 @@ test('FILTERS ends with the pose adaptive filter and keeps the earlier indices',
 test('GazeCore re-exports every Wave 1 helper API from the same modules', () => {
   const expected = {
     FAST_CALIBRATION_ORDER: FastCal.FAST_CALIBRATION_ORDER, FAST_CAL_DEFAULTS: FastCal.FAST_CAL_DEFAULTS, PointCollector: FastCal.PointCollector,
-    robustPointSummary: FastCal.robustPointSummary, cancelLinearDrift: FastCal.cancelLinearDrift, fastCalibrationProgress: FastCal.fastCalibrationProgress,
+    robustPointSummary: FastCal.robustPointSummary, cancelLinearDrift: FastCal.cancelLinearDrift,
     fitPoseModel: PoseMod.fitPoseModel, predictPoseModel: PoseMod.predictPoseModel, refitPoseWithClicks: PoseMod.refitPoseWithClicks,
     poseSample: PoseMod.poseSample, PoseStabilizer: PoseMod.PoseStabilizer, PoseAdaptiveFilter: PoseFilterMod.PoseAdaptiveFilter,
     adaptiveEyeRange: SmallEye.adaptiveEyeRange, DebouncedEyeWarning: SmallEye.DebouncedEyeWarning,
@@ -725,7 +716,7 @@ test('core.js loads alone without the optional modules and picks them up once th
   alone.refreshModules();
   assert.equal(typeof alone.PointCollector, 'function');
   assert.equal(typeof alone.fitPoseModel, 'function');
-  assert.equal(alone.calibrationOrder().length, 10);
+  assert.equal(alone.calibrationOrder().length, 9);
   assert.equal(alone.FILTERS.at(-1).name, '자세 적응(Pose)');
   assert.equal(alone.FILTERS.length, 9);
 });
@@ -821,10 +812,12 @@ test('content.js cold start: unstarted calibration is refreshed with the server 
   page.receive({type: 'start', context: 1, calibration: savedCalibration('unigaze-pose-fast-v2-pose'), settings: null});
   page.receive({...POSE_SETTINGS, calibration: {...POSE_SETTINGS.calibration, gaze_input: 'camera'}}); // 저장 보정과 다른 방식 → 새 보정
   assert.equal(page.invalid(), 1);
-  assert.match(page.element('#guide').innerHTML, /약 10~12초/);
-  // 서버가 standard를 고르면 18단계 안내로 바뀐다
+  assert.match(page.element('#guide').innerHTML, /초록 점을 눈으로 따라가세요/);
+  const seconds = () => Number(page.element('#guide').innerHTML.match(/약 (\d+)초/)[1]);
+  const once = seconds();
+  // 서버가 standard를 고르면 두 바퀴(18단계)에 맞는 시간으로 안내가 바뀐다
   page.receive({...POSE_SETTINGS, calibration: {...POSE_SETTINGS.calibration, gaze_input: 'camera', mode: 'standard'}});
-  assert.match(page.element('#guide').innerHTML, /약 27초/);
+  assert.ok(seconds() > once * 1.5, `${once}초 → ${seconds()}초`);
 });
 
 test('content.js with settings already present at start validates the saved calibration immediately', () => {
@@ -841,44 +834,36 @@ test('content.js with settings already present at start validates the saved cali
   assert.equal(moved.invalid(), 1, 'a different window layout is always invalid');
 });
 
-test('content.js fast calibration glides the dot between adjacent points and updates/hides the path arrow', () => {
+test('content.js calibration waits on point 1, then moves slowly 1→9 and drops frames taken while moving', () => {
   const page = loadContentScript();
   const origNow = performance.now.bind(performance);
   let clock = 1000;
   performance.now = () => clock;
   try {
-    page.receive({type: 'start', context: 1, calibration: null, settings: POSE_SETTINGS});
-    const dot = page.element('#dot'), pathEl = page.element('#path'), line = page.element('#pathLine');
-    // step 0: 가운데(4, 0.5, 0.5) → 다음 점 위쪽 가운데(1, 0.5, 0.1)
-    assert.equal(pathEl.hidden, false);
-    assert.equal(dot.style.left, '50vw');
-    assert.equal(dot.style.top, '50vh');
-    assert.equal(line.attrs.x1, '960.0');
-    assert.ok(Number(line.attrs.y2) < Number(line.attrs.y1), 'arrow points upward from center to top-middle');
-    const step0Anim = dot.animations.length;
-    const frameAt = (t, gaze = [0.05, -0.05]) => {
-      clock = t;
-      page.receive({type: 'frame', context: 1, valid: true, eyesReady: true, closing: false, closed: false, time: t, captureAgeMs: 0, gaze, gazeNormalized: gaze, gazeEyePlane: [0, 0]});
-    };
-    // 첫 시선 프레임(lead_ms + settle_ms 대기 통과 후 shownAt 시작)
-    frameAt(1800);
-    // step 0 → step 9까지 차례로 넘겨 모든 이동과 마지막 숨김 확인
-    for (let step = 0; step < 10; step++) {
-      // 점마다 timeout_ms(1800) 넘게 보내면 확실히 다음 점으로 넘어간다
-      const targetAt = clock + 1900;
-      frameAt(targetAt, [0.01 * step, -0.01 * step]);
-      if (step === 0) {
-        assert.ok(dot.animations.length > step0Anim, 'step 1 should trigger glideDot animation');
-        const glide = dot.animations.at(-1);
-        assert.equal(glide.frames.length, 3);
-        assert.match(glide.frames[0].transform, /40vh/, 'glides from center (50vh) up to top-middle (10vh)');
-        assert.ok(glide.options.duration >= 240 && glide.options.duration <= 340);
-      }
-      if (step === 8) {
-        assert.equal(pathEl.hidden, true, 'last point hides the next-point arrow');
-        assert.equal(page.element('#next').hidden, true, 'last point hides the next-point ring');
-      }
+    const timing = {lead_ms: 2500, move_ms: 1000, settle_ms: 700, bottom_settle_ms: 700, collect_ms: 800, min_collect_ms: 800, min_records: 6, timeout_ms: 3000};
+    page.receive({type: 'start', context: 1, calibration: null, settings: {...POSE_SETTINGS, calibration: {...POSE_SETTINGS.calibration, ...timing}}});
+    const dot = page.element('#dot'), halo = page.element('#halo'), guide = page.element('#guide');
+    const at = () => `${dot.style.left},${dot.style.top}`;
+    const frame = () => page.receive({type: 'frame', context: 1, valid: true, eyesReady: true, closing: false, closed: false, time: clock, captureAgeMs: 0, gaze: [0, 0], gazeEyePlane: [0, 0]});
+    assert.equal(at(), '10vw,10vh'); // 1번(왼쪽 위)에서 기다린다
+    clock += 2400; frame();
+    assert.equal(guide.hidden, false, '안내를 읽는 동안은 시작하지 않는다');
+    assert.equal(halo.animations.length, 0);
+    clock += 200; frame();
+    assert.equal(guide.hidden, true, '시작하면 글이 사라진다');
+    assert.equal(halo.animations[0].options.duration, 1500);
+    // 100ms마다 프레임을 보내며 점이 옮겨 간 시각을 적는다
+    const visits = [[at(), clock]];
+    for (let i = 0; i < 300 && visits.length < 9; i++) {
+      clock += 100; frame();
+      if (at() !== visits.at(-1)[0]) visits.push([at(), clock]);
     }
+    assert.deepEqual(visits.map(v => v[0]), CALIBRATION_POINTS.map(([x, y]) => `${x * 100}vw,${y * 100}vh`));
+    // 두 번째 점부터: 움직임 1초 + 가라앉기 0.7초 + 모으기 0.8초
+    for (let i = 2; i < visits.length; i++) assert.ok(Math.abs(visits[i][1] - visits[i - 1][1] - 2500) <= 100, `${i}번: ${visits[i][1] - visits[i - 1][1]}ms`);
+    assert.equal(dot.animations.length, 8);
+    assert.equal(JSON.stringify(dot.animations[0].frames), JSON.stringify([{left: '10vw', top: '10vh'}, {left: '50vw', top: '10vh'}])); // 다른 vm의 객체라 글자로 비교
+    assert.ok(dot.animations.every(a => a.options.duration === 1000));
   } finally {
     performance.now = origNow;
   }
