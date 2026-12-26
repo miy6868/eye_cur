@@ -53,7 +53,7 @@
 | `extension/worker.js` | 서비스 워커: 서버 소켓 1개, 지금 보는 탭 하나에만 붙인다. 활성 탭에 보조 모듈 4개를 `core.js`·`content.js` 앞에 주입한다. 보정·서버 `settings`를 기억했다가 새로 붙는 탭에 넘긴다. iframe 중계, 탭 목록·전환, 실행 중 화면 꺼짐 방지 |
 | `extension/content.js` | 페이지 쪽 전부(보정 화면, 커서, 대상 선택, 클릭, 메뉴·스크롤·탭·키보드 화면). UI는 닫힌 shadow DOM. 화면에 띄운 버튼도 페이지 요소와 같은 후보로 골라 입 클릭으로 누른다. 이미 초점이 있는 입력칸은 focusin이 다시 안 나서 시선 클릭 뒤에도 키보드를 연다 |
 | `extension/core.js` | DOM 없는 순수 계산(보정 회귀, 클릭 판정, 필터, 대상 선택, 추천 등)과 보조 모듈 연결. Node 테스트도 같은 파일을 `require`한다. `SETTINGS`는 서버 값이 오기 전·테스트용 기본값 |
-| `extension/pose_model.js` | 3D 물리 자세 불변 보정 모델: 정규화 공간 카파·이득·기울어진 화면 평면·깊이 배율·머리 누설·눈꺼풀 보정을 변수 투영 LM과 표본 분산에 연동된 사전분포로 맞춘다. 클릭 기반 자세 온라인 적응과 PnP 단일 프레임 튐을 누르는 안정기도 있다 |
+| `extension/pose_model.js` | 3D 물리 자세 불변 보정 모델: 정규화 공간 카파·이득·기울어진 화면 평면·깊이 배율·머리 누설·눈꺼풀 보정을 변수 투영 LM과 표본 분산에 연동된 사전분포로 맞춘다. 클릭으로 전체 밀림을 빼고(첫 클릭부터) 자세까지 다시 맞추는 온라인 적응과 PnP 단일 프레임 튐을 누르는 안정기도 있다 |
 | `extension/fast_cal.js` | 한 바퀴 보정(`mode = "fast"`): 점 순서, 점마다 표본 수집·잠금 판정(시간은 점이 도착한 때부터, 표본이 거의 없으면 시간이 지나도 기다린다), MAD 이상치 제거, SO(3) 회전 요약, 많이 안 맞은 점만 다시 보게 고르기와 두 번 본 값 합치기 |
 | `extension/pose_filter.js` | 시선 고정·보류·데드존 없는 연속 One Euro 커서 필터(신뢰도 완화·머리 회전 속도에 따른 차단주파수 부스트) |
 | `extension/small_eye.js` | 작은 눈 적응 범위 판별, 지연(디바운스) 경고, 프레임 신뢰도, 눈꺼풀 피치 보정 도우미 |
@@ -84,7 +84,7 @@
 서버 ↔ 워커 (`/ws`, JSON)
 - 워커 → 서버: 처음 `{type:'auth', token}` (5초 안). 이후 `calibrationLog`, `clickLog`, `stop`. 두 기록에는 `calibrationMode`(`fast`/`standard`), `modelKind`, `order`(본 점 순서, 다시 본 점 포함), `steps`(단계별 요약), `pose`, `poseBase`(자세 모델이 쓴 표본), `normRotation`, `eyeCenter`가 들어간다.
 - 서버 → 워커: `settings {click, select, calibration, scroll, keyboard, shortcuts, eyes, words}`(인증 직후 한 번. `words`는 `my_words.txt`를 연결마다 다시 읽은 단어 배열), `status {message}`, `frame {...}`, `error {error, recoverable?}`. 토큰·origin이 틀리면 close 1008.
-- `frame` 필드: `valid, time(ms, 촬영 시각), eyesReady, closing, closed, openness, smallEye, blinkTransient, mouthOpen, mar, ear, eyeQuality, cameraFps, gazeFps, cameraSize [w, h]`(fps는 최근 2초 기준, 정보 상자 표시용)와 선택적으로 `lidToIris`, `iris3dOffset`. 시선이 나온 프레임에만 `gaze [yaw, pitch], gazeTime, captureAgeMs, inferenceMs, headRoll, headDistance(mm), headPitch, headYaw, iris, normRotation(정규화 회전 3×3 행 순서), faceCenter(mm, 카메라 좌표), eyeCenter, leftEyeCenter, rightEyeCenter, headRotation, poseQuality, faceAngle, faceBrightness(얼굴 조각 평균 밝기 0~255)`, 모든 프레임에 `intrinsics`(`measured` = config `camera_intrinsics` 파일을 씀, `estimated` = 추정값), 그리고 `gazeCamera`(카메라 기준으로 되돌린 [yaw, pitch])·`gazePlane`(얼굴 중심에서 나간 시선이 카메라 평면에 닿는 점 [x, y] mm, 화면 반대쪽을 보면 없음)·`gazeEyePlane`(안구 중심에서 나간 시선의 평면 점). `gaze`는 정규화 공간 값 그대로다. content.js는 config `gaze_input`(`pose`, `eye_plane`, `plane`, `camera`, `normalized` 5종)에 따라 `gaze`를 바꿔 쓰고 원래 값은 `gazeNormalized`에 둔다(`selectGaze`). `pose`는 `gaze`를 `gazeEyePlane`(없으면 `gazePlane`, 그것도 없으면 정규화 원본)으로 두고, 정규화 시선·`normRotation`·`eyeCenter`는 프레임에 그대로 남겨 자세 모델이 직접 쓴다. 실패 시 `error`/`gazeError`.
+- `frame` 필드: `valid, time(ms, 촬영 시각), eyesReady, closing, closed, openness, smallEye, blinkTransient, mouthOpen, mar, ear, eyeQuality, cameraFps, gazeFps, cameraSize [w, h]`(fps는 최근 2초 기준, 정보 상자 표시용)와 선택적으로 `lidToIris`, `iris3dOffset`. 시선이 나온 프레임에만 `gaze [yaw, pitch], gazeTime, captureAgeMs, inferenceMs, headRoll, headDistance(mm), headPitch, headYaw, iris, normRotation(정규화 회전 3×3 행 순서), faceCenter(mm, 카메라 좌표), eyeCenter, leftEyeCenter, rightEyeCenter, headRotation, poseQuality, faceAngle, faceBrightness(얼굴 조각 평균 밝기 0~255), frameBrightness(화면 전체 평균 밝기, 어두움 알림용)`, 모든 프레임에 `intrinsics`(`measured` = config `camera_intrinsics` 파일을 씀, `estimated` = 추정값), 그리고 `gazeCamera`(카메라 기준으로 되돌린 [yaw, pitch])·`gazePlane`(얼굴 중심에서 나간 시선이 카메라 평면에 닿는 점 [x, y] mm, 화면 반대쪽을 보면 없음)·`gazeEyePlane`(안구 중심에서 나간 시선의 평면 점). `gaze`는 정규화 공간 값 그대로다. content.js는 config `gaze_input`(`pose`, `eye_plane`, `plane`, `camera`, `normalized` 5종)에 따라 `gaze`를 바꿔 쓰고 원래 값은 `gazeNormalized`에 둔다(`selectGaze`). `pose`는 `gaze`를 `gazeEyePlane`(없으면 `gazePlane`, 그것도 없으면 정규화 원본)으로 두고, 정규화 시선·`normRotation`·`eyeCenter`는 프레임에 그대로 남겨 자세 모델이 직접 쓴다. 실패 시 `error`/`gazeError`.
 
 워커 ↔ 페이지 (`chrome.tabs.sendMessage` / `runtime.sendMessage`, 모두 `context`(UUID)로 오래된 페이지 메시지를 거른다)
 - 워커 → 페이지: `start {context, calibration, settings}`(워커가 기억한 마지막 `settings`), `suspend`, 그리고 서버 메시지(`settings`, `status`, `frame`)를 맨 위 프레임(`frameId: 0`)에만 그대로 전달. `frame`은 페이지가 처리를 마치고 답해야 다음 것을 보내고, 그 사이 온 것은 최신 하나만 남긴다(느린 페이지에서 몇 초 전 시선이 쌓였다). 그래서 content.js는 처리한 **뒤에** 답한다.
@@ -114,8 +114,9 @@ config.toml 밖에 있는 값:
 ## 함정
 - content.js는 탭마다 `executeScript`로 주입되고 `__gazeInstalled`로 한 번만 설치된다. 확장을 새로고침해도 이미 열린 탭에는 옛 스크립트가 남으므로 페이지도 새로고침해야 한다.
 - Linux(Hyprland)에서는 팝업을 여는 것만으로 창 초점이 `WINDOW_ID_NONE`이 된다. 그래서 보정 중에는 초점을 따지지 않고(worker `calibrating()`, content `unfocused`), 팝업의 다시 보정은 `tabId`를 직접 받는다.
-- 보정·클릭 기록은 거의 다 사용자 한 사람 것이다. 이 기록에서 고른 고정 보정값(사전값)은 처음 쓰는 다른 사람에게 맞지 않을 수 있다(`docs/agent/calibration.md` "휨 사전값").
-- UniGaze 출력은 [pitch, yaw]지만 tracker가 [yaw, pitch]로 바꿔 보낸다. 보정·기록은 모두 [좌우, 위아래] 기준.
+- 보정·클릭 기록은 거의 다 사용자 한 사람 것이다. 이 기록에서 고른 고정 보정값(사전값)은 다른 사람에게 맞지 않는다: 휨 사전값은 EOTT 38명 중 32명에게 더 나빴다(`docs/agent/calibration.md` "여러 사람 자료로 확인"). 그런 값은 저장소 밖 `~/atelier/datasets/eott`(51명 자료와 분석 스크립트)로 먼저 확인한다.
+- UniGaze 출력은 [pitch, yaw]지만 tracker가 [yaw, pitch]로 바꿔 보낸다. 보정·기록은 모두 [좌우, 위아래] 기준. pitch는 **위가 +**(아래를 보면 음수)이고, `EyeState.update`의 `gaze_pitch`만 아래가 +라 tracker가 뒤집어 넘긴다.
+- 클릭 등으로 보정 모델을 새로 만들 때는 받은 모델의 `method`·`calibratedAt` 등을 반드시 이어받는다. `method`가 빠지면 페이지를 옮길 때 저장된 보정이 버려진다.
 - 예전 2D 회귀(`fitPoints`, `gaze_input`이 `pose`가 아닐 때)는 시선 값 2개만 쓴다. 홍채·머리 값은 기록과 패널 표시용이다(그냥 입력으로 넣으면 9점에서 과적합했다). 기본 `gaze_input = "pose"`는 3D 광선-평면 물리 모델로 `gazeNormalized`, `normRotation`, `eyeCenter`, 머리 각도, 눈 열림을 함께 쓰되, 표본 분산에 연동된 사전분포로 정적 9점 보정의 과적합을 막는다.
 - MV3에서 manifest가 `core.js`를 먼저 주입한 뒤 워커가 보조 모듈을 넣으면, `core.js`의 중복 실행 가드 때문에 보조 모듈 참조가 비어 있을 수 있다. 그래서 `content.js`가 시작할 때 `GazeCore.refreshModules()`를 부른다.
 - 콜드 스타트에서는 `settings`가 WebSocket 인증 뒤에 도착한다. 그 전에는 `gaze_input`이 기본값이라 저장된 보정이 달라 보이므로, 저장 보정을 버릴지는 `settings`를 받을 때까지 미룬다.

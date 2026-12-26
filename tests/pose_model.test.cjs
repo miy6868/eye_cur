@@ -366,8 +366,11 @@ test('refit rejects too few clicks, unusable clicks and unusable models without 
   const user = {...CLEAN, kappa: [3 * DEG, -3 * DEG]};
   const model = fitPoseModel(calibrate(user, 16));
   const clicks = makeClicks(user, 17, 6);
+  // 클릭 두 개로는 모양을 다시 맞추지 않는다(밀림만 조금 옮긴다. 아래 시험)
   const few = refitPoseWithClicks(model, clicks.slice(0, 2));
-  assert.equal(few.accepted, false); assert.equal(few.model, model); assert.equal(few.reason, 'few-clicks');
+  assert.equal(few.refit, false); assert.deepEqual(few.model.params, model.params); assert.deepEqual(few.model.tps, model.tps);
+  const none = refitPoseWithClicks(model, []);
+  assert.equal(none.accepted, false); assert.equal(none.model, model); assert.equal(none.reason, 'few-clicks');
   const bad = refitPoseWithClicks(model, clicks.map(c => ({...c, normRotation: undefined, faceCenter: undefined})));
   assert.equal(bad.accepted, false); assert.equal(bad.usedClicks, 0);
   assert.equal(refitPoseWithClicks(null, clicks).accepted, false);
@@ -392,6 +395,43 @@ test('refit works from a JSON-restored model, keeps drift offset, and later refi
   assert.equal(rejected.accepted, false);
   assert.equal(rejected.model.refit, false);
   assert.equal(rejected.model.samples.length, 9);
+});
+
+// 시간이 지나면 시선 전체가 한쪽으로 밀린다. 9점 표본은 밀리기 전 값이라 클릭을 섞기만 하면 늦게 따라간다 → 밀림을 먼저 뺀다
+test('refit removes an overall drift from the very first click, cautiously, and follows it as clicks add up', () => {
+  const user = {...CLEAN, tilt: -15 * DEG, kappa: [3 * DEG, -3 * DEG], zScale: 1.25};
+  const model = fitPoseModel(calibrate(user, 61));
+  const drift = [.06, -.05];
+  const drifted = seed => GRID.map((t, i) => ({...simFrame(user, BASE_POSE, t, rng(seed + i)), target: [t[0] + drift[0], t[1] + drift[1]]}));
+  const clicks = [...drifted(62)].sort((a, b) => a.target[0] * 7 % 1 - b.target[0] * 7 % 1), test = drifted(162);
+  const error = m => rmsOn(f => predictPoseModel(m, f), test);
+  const at = [0, 1, 3, 8].map(n => (n ? refitPoseWithClicks(model, clicks.slice(0, n)) : {model}));
+  const errors = at.map(r => error(r.model));
+  assert.ok(errors[1] < errors[0] && errors[2] < errors[1] && errors[3] < errors[0] * .5, `${errors}`);
+  // 클릭 하나로는 어긋남의 4분의 1만 옮긴다(잘못 누른 클릭일 수도 있다)
+  assert.equal(at[1].accepted, true); assert.equal(at[1].refit, false);
+  assert.ok(Math.abs(at[1].shift[0] - drift[0] / 4) < .01 && Math.abs(at[1].shift[1] - drift[1] / 4) < .01, `${at[1].shift}`);
+  // 밀림은 쌓이지 않는다: 고친 모델로 같은 클릭을 다시 넣어도 결과가 같다
+  const again = refitPoseWithClicks(at[1].model, clicks.slice(0, 1));
+  assert.deepEqual(again.shift, at[1].shift);
+  assert.deepEqual(predictPoseModel(again.model, test[0]), predictPoseModel(at[1].model, test[0]));
+  // 화면 비율로 터무니없이 먼 클릭 하나는 밀림으로 보지 않는다
+  assert.equal(refitPoseWithClicks(model, [{...clicks[0], target: [clicks[0].target[0] + .9, clicks[0].target[1]]}]).accepted, false);
+});
+
+// 실제로 겪은 버그: 다시 맞춘 모델에 method가 빠져서, 클릭 세 번 뒤 페이지를 옮기면 저장된 보정이 버려지고 처음부터 다시 보정했다
+test('refit keeps the calibration identity (method, calibratedAt, eye range, head) so the saved model stays usable', () => {
+  const user = {...CLEAN, tilt: -15 * DEG, kappa: [3 * DEG, -3 * DEG], zScale: 1.25};
+  const extra = {method: 'm1', calibratedAt: 123, calibrationMode: 'fast', head: {roll: 1, distance: 600, pitch: 2}, eyeRange: [.7, 1.1], eyeInfo: {smallEye: false}};
+  const model = {...fitPoseModel(calibrate(user, 7)), ...extra};
+  const clicks = makeClicks(user, 57, 20), r = rng(3);
+  const refitted = refitPoseWithClicks(model, clicks);
+  assert.equal(refitted.refit, true);
+  const back = refitPoseWithClicks(refitted.model, clicks.map(c => ({...c, target: [r.uniform(), r.uniform()]})));
+  assert.equal(back.accepted, false);
+  for (const result of [refitPoseWithClicks(model, clicks.slice(0, 1)), refitted, back]) {
+    for (const [key, value] of Object.entries(extra)) assert.deepEqual(result.model[key], value, key);
+  }
 });
 
 // ── 4. 2D 대체 ──

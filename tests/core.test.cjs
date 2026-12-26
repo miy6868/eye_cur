@@ -841,7 +841,7 @@ function runCalibration({lookAt = at => at, settings = {}, body}) {
   let clock = 1000;
   performance.now = () => clock;
   try {
-    const timing = {lead_ms: 2500, move_ms: 800, settle_ms: 500, bottom_settle_ms: 600, collect_ms: 1000, min_collect_ms: 1000, min_records: 6, timeout_ms: 3000, revisit_points: 3, revisit_error: .12, dark_face: 45, ...settings};
+    const timing = {lead_ms: 2500, move_ms: 800, settle_ms: 500, bottom_settle_ms: 600, collect_ms: 1000, min_collect_ms: 1000, min_records: 6, timeout_ms: 3000, revisit_points: 3, revisit_error: .12, dark_room: 60, ...settings};
     page.receive({type: 'start', context: 1, calibration: null, settings: {...POSE_SETTINGS, calibration: {...POSE_SETTINGS.calibration, ...timing}}});
     const dot = page.element('#dot');
     const at = () => [parseFloat(dot.style.left) / 100, parseFloat(dot.style.top) / 100];
@@ -877,10 +877,10 @@ test('content.js calibration starts by itself after lead_ms, but not before the 
 test('content.js calibration warns about a dark face only before it starts', () => {
   runCalibration({body({page, frame, wait}) {
     const note = page.element('#note');
-    frame({faceBrightness: 120}); assert.equal(note.textContent, '');
-    frame({faceBrightness: 20}); assert.match(note.textContent, /어두워요/);
+    frame({frameBrightness: 130, faceBrightness: 20}); assert.equal(note.textContent, '', '밝은 방이면 피부색이 어두워도 알리지 않는다');
+    frame({frameBrightness: 20}); assert.match(note.textContent, /어두워요/);
     frame(); assert.match(note.textContent, /어두워요/, '밝기가 없는 프레임에서 깜빡이지 않는다');
-    wait(); frame({faceBrightness: 20}); assert.equal(note.textContent, '');
+    wait(); frame({frameBrightness: 20}); assert.equal(note.textContent, '');
   }});
 });
 

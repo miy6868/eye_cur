@@ -158,8 +158,18 @@ class PoseIntegrationTests(unittest.TestCase):
         self.assertGreater(frame['poseQuality'], .5)
         self.assertEqual(len(frame['gazeEyePlane']), 2)
         self.assertTrue(0 <= frame['faceBrightness'] <= 255)
+        self.assertTrue(0 <= frame['frameBrightness'] <= 255)
         # 모델이 [0, 0]을 내면 마지막 시선 위아래 각도도 0
         self.assertEqual(self.tracker.last_gaze_pitch, 0.0)
+
+    def test_looking_down_reaches_eye_state_as_positive_pitch(self):
+        # 모델은 아래를 보면 음수 pitch를 낸다. EyeState의 아래 보기 보호는 양수일 때 켜진다(예전엔 부호가 반대라 켜지지 않았다)
+        self.tracker.model.run = lambda outputs, inputs: [np.array([[-.3, .1]], dtype=np.float32)]
+        frame = self.read_until_gaze()
+        self.assertAlmostEqual(frame['gaze'][1], -.3, places=5)
+        with patch.object(self.tracker.eyes, 'update', wraps=self.tracker.eyes.update) as update:
+            self.tracker.read()
+        self.assertAlmostEqual(update.call_args.kwargs['gaze_pitch'], .3, places=5)
 
     def test_blink_marks_transient_and_blocks_gaze(self):
         self.read_until_gaze()

@@ -181,7 +181,7 @@ class Tracker:
         # 머리 자세 필터·개인 얼굴 비율은 사용자 한 명의 연속 추적에 묶인다(얼굴 잃음 = 필터만, 사람 바뀜 = 전부 초기화)
         self.pose_estimator = HeadPoseEstimator()
         self.gaze_head = {}
-        # 직전 프레임의 머리 각도(도)·시선 위아래 각도(rad): 눈 판정의 yaw 보정·아래 볼 때 문턱 완화에 쓴다
+        # 직전 프레임의 머리 각도(도)·시선 위아래 각도(rad, 아래가 +. 모델 출력과 반대): 눈 판정의 yaw 보정·아래 볼 때 문턱 완화에 쓴다
         self.last_head_yaw = 0.0
         self.last_head_pitch = 0.0
         self.last_gaze_pitch = 0.0
@@ -297,7 +297,8 @@ class Tracker:
                 gaze, gaze_stamp, duration = self.gaze_future.result()
                 age = round(time.monotonic() * 1000) - gaze_stamp
                 if gaze_stamp >= self.gaze_blocked_until and age <= 500:
-                    self.last_gaze_pitch = float(gaze[1])
+                    # 시선 pitch는 위가 +다. EyeState는 아래가 +인 값을 받으므로 뒤집는다(예전엔 그대로 넘겨 아래 보기 보호가 위를 볼 때만 켜졌다)
+                    self.last_gaze_pitch = -float(gaze[1])
                     payload.update(gaze=gaze, gazeTime=gaze_stamp, captureAgeMs=age, inferenceMs=duration,
                                    **self.gaze_head, **gaze_inputs(gaze, self.gaze_head))
             except Exception:
@@ -315,8 +316,10 @@ class Tracker:
             # 홍채 점(468~477)은 refine_landmarks=True일 때만 있다
             if len(points) >= 478:
                 self.gaze_head["iris"] = iris_offset(points)
-            # 얼굴 조각의 평균 밝기(0~255): 어두우면 시선 값이 크게 흔들려 보정 전에 알려 준다
+            # 밝기(0~255). 어두운 곳에서는 시선 값이 크게 흔들려 보정 전에 알려 준다. 알림은 화면 전체 밝기로 정한다:
+            # 얼굴 밝기는 피부색에 따라 밝은 방에서도 낮게 나온다(기록 분석용으로만 남긴다)
             self.gaze_head["faceBrightness"] = round(float(face.mean()))
+            self.gaze_head["frameBrightness"] = round(float(frame[::8, ::8].mean()))
             self.gaze_future = self.gaze_executor.submit(self.infer, face, stamp)
         except (ValueError, cv2.error):
             payload["gazeError"] = "얼굴 정규화가 불안정합니다. 얼굴 전체가 카메라에 보이도록 조정하세요."

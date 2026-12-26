@@ -143,7 +143,7 @@
   function geometry() { return [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio), screenX, screenY, visualViewport?.scale || 1].join(','); }
   // step: 몇 번째 단계인지, order: 단계마다 볼 점 번호(한 바퀴 보정은 9점 뒤에 다시 볼 점이 덧붙는다), records: 지금 점에서 모은 기록, log: 서버에 남길 모든 기록,
   // steps: 단계마다 이상치를 거른 요약(robustPointSummary), visits: 점마다 [한 번 본 기록 배열, ...], collector: 빠른 보정에서 지금 점의 PointCollector,
-  // dark: 얼굴이 어두운지(시작 전 알림용)
+  // dark: 주변이 어두운지(시작 전 알림용)
   function newCalibration() {
     const fast = useFastCalibration();
     return {shownAt: null, createdAt: performance.now(), dark: false, step: 0, records: [], log: [], fast, order: [...(fast ? calibrationOrder() : CALIBRATION_ORDER)],
@@ -316,8 +316,8 @@
   // 시작 전: 안내 한 줄을 읽을 시간(lead_ms)이 지나고 시선이 잡히면 저절로 시작한다
   function readyToStart(frame, now) {
     // 밝기는 시선 결과가 나온 프레임에만 실린다
-    if (Number.isFinite(frame.faceBrightness)) calibration.dark = frame.faceBrightness < CAL.dark_face;
-    if (calibration.dark) status('얼굴이 어두워요');
+    if (Number.isFinite(frame.frameBrightness)) calibration.dark = frame.frameBrightness < CAL.dark_room;
+    if (calibration.dark) status('주변이 어두워요');
     else status('카메라 준비 중…', now < calibration.createdAt + calibrationTiming().lead_ms);
     // 카메라가 늦게 켜져도 첫 점 시간이 먼저 흐르지 않도록 시선 결과가 온 프레임에서만 시작한다
     if (!Array.isArray(frame.gaze) || now < calibration.createdAt + calibrationTiming().lead_ms) return false;
@@ -430,7 +430,7 @@
     for (const name of ['gazeCamera', 'gazePlane', 'gazeEyePlane', 'normRotation', 'eyeCenter', 'faceCenter']) {
       if (Array.isArray(frame[name])) record[name] = frame[name];
     }
-    for (const name of ['ear', 'poseQuality', 'eyeQuality', 'faceBrightness']) {
+    for (const name of ['ear', 'poseQuality', 'eyeQuality', 'faceBrightness', 'frameBrightness']) {
       if (Number.isFinite(frame[name])) record[name] = frame[name];
     }
     // 눈꺼풀-홍채 거리는 숫자 하나이거나 [왼쪽, 오른쪽] 배열일 수 있다(백엔드가 눈마다 보낼 때)
@@ -639,7 +639,7 @@
   }
   // 클릭 연속 보정: 작은 요소를 클릭하면 그 순간 시선 입력과 요소 가운데를 보정 표본으로 더해 다시 맞춘다(config [calibration] click_refit).
   // 켜고 끄는 것과 상관없이 모든 클릭을 logs/clicks.jsonl에 남겨 scripts/replay_clicks.cjs로 켰을 때와 껐을 때를 같은 자료로 비교한다.
-  // 자세 모델이면 자세·거리가 다른 클릭일수록 모델의 깊이·기울기·머리 누설 항이 풀리도록 refitPoseWithClicks로 다시 맞춘다
+  // 자세 모델이면 refitPoseWithClicks가 첫 클릭부터 전체 밀림을 조금씩 빼고, 세 번째부터는 깊이·기울기·머리 누설 항까지 다시 맞춘다
   function learnFromClick(item, gaze, input) {
     if (!model || !input) return;
     const screen = [innerWidth, innerHeight];
@@ -650,7 +650,7 @@
     let result = {accepted: false};
     if (sample && CAL.click_refit) result = posed ? refitPoseWithClicks(model, clicks, CAL) : refitWithClicks(model, clicks);
     if (posed) {
-      // refitPoseWithClicks는 거절하면 받은 모델을 그대로 돌려줘서(클릭이 3개 모자랄 때도) 클릭 목록은 여기서 직접 쌓는다
+      // refitPoseWithClicks는 거절하면 받은 모델을 그대로 돌려줘서 클릭 목록은 여기서 직접 쌓는다
       if (sample) model = {...(result.model || model), clicks: CAL.click_samples > 0 ? clicks.slice(-CAL.click_samples) : []};
     } else if (result.model) model = result.model;
     else if (sample) model.clicks = CAL.click_samples > 0 ? clicks.slice(-CAL.click_samples) : [];
@@ -658,7 +658,7 @@
     // 자세 모델의 기본 표본(model.samples)은 {target, gaze}가 아니라 자세 표본이라 base에 넣지 않는다(replay_clicks.cjs가 옛 모델 기록으로만 읽게)
     send({type: 'clickLog', time: Date.now(), calibratedAt: model.calibratedAt, method: calibrationMethod(), gazeInput: gazeInput(), modelKind: model.kind || 'plain',
       smoothing: CAL.smoothing, refit: CAL.click_refit, screen, rect: item.rect, predicted: gaze, input: input.gaze, inputs: input.inputs,
-      face: input.face, normRotation: input.pose?.normRotation, eyeCenter: input.pose?.eyeCenter, pose: input.pose, used: !!sample, accepted: result.accepted,
+      face: input.face, normRotation: input.pose?.normRotation, eyeCenter: input.pose?.eyeCenter, pose: input.pose, used: !!sample, accepted: result.accepted, shift: result.shift,
       baseError: result.before, refitError: result.after, heldOutError: result.held, plainError: result.plain,
       clicks: (model.clicks || []).length, ...(posed ? {poseBase: model.samples} : {base: model.samples}), selectMethod, selectSwitches, filter: filterChoices[filterIndex].name});
     selectSwitches = 0;

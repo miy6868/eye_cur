@@ -460,9 +460,9 @@
       if (!model || !frame) return null;
       const g = pickGaze(frame);
       if (!g) return null;
-      const offset = model.offset;
+      const {offset, shift} = model;
       const finish = p => {
-        const out = [p[0] + (isNum(offset?.[0]) ? offset[0] : 0), p[1] + (isNum(offset?.[1]) ? offset[1] : 0)];
+        const out = [0, 1].map(k => p[k] + (isNum(offset?.[k]) ? offset[k] : 0) + (isNum(shift?.[k]) ? shift[k] : 0));
         return out.every(Number.isFinite) ? out : null;
       };
       const tps = model.tps || null, affine = model.affine;
@@ -492,22 +492,34 @@
   }
 
   // ── 클릭 연속 보정 ──
-  // 기본 표본(model.samples) + 최근 클릭(각 {target, gaze, normRotation, eyeCenter | faceCenter, head, openness, weight})으로 다시 맞춘다.
-  // 자세·거리·열림 변화량이 클수록 leak·depth·tilt·squint 사전분포가 저절로 풀린다(표본이 다양해야 풀림).
-  // 받아들이는 조건(core.js refitWithClicks와 같은 두 가지) — 아니면 기본 9점 모델로 돌아간다:
-  //  1. 클릭을 하나씩 빼고 다시 맞춰 뺀 클릭을 맞힌 오차(locoError) < 기본 모델의 클릭 오차(baseClickError)
-  //  2. 다시 맞춘 모델의 기본 표본 오차(newBaseError) <= 기본 모델의 기본 표본 오차(oldBaseError) + click_guard
-  // 반환: {model, accepted, baseClickError, locoError, baseErrorDelta, oldBaseError, newBaseError, usedClicks, reason?,
+  // 최근 클릭(각 {target, gaze, normRotation, eyeCenter | faceCenter, head, openness, weight})으로 기본 9점 모델을 두 단계로 고친다.
+  //  1. 밀림(shift): 시간이 지나면 시선 전체가 한쪽으로 밀린다. 클릭마다의 어긋남을 모아 화면 비율 [dx, dy] 하나로 뺀다. 클릭 하나부터 쓴다.
+  //  2. 다시 맞춤(refit): 밀림을 뺀 클릭을 기본 표본에 더해 다시 맞춘다. 클릭이 minClicks개 이상일 때만.
+  //     자세·거리·열림 변화량이 클수록 leak·depth·tilt·squint 사전분포가 저절로 풀린다(표본이 다양해야 풀림).
+  // 확인하는 조건(통과하지 못한 단계는 쓰지 않는다):
+  //  - 밀림: 크기가 MAX_SHIFT 이하. 클릭이 minClicks개 이상이면 클릭을 하나씩 빼고 구한 밀림으로 뺀 클릭을 더 잘 맞혀야 한다
+  //  - 다시 맞춤: 클릭을 하나씩 빼고 맞힌 오차(locoError) < 밀림만 뺀 오차(shiftError), 기본 표본 오차 증가(baseErrorDelta) <= click_guard
+  // 반환: {model, accepted(둘 중 하나라도 썼으면 true), refit, shift, baseClickError, shiftError, locoError, baseErrorDelta, oldBaseError, newBaseError, usedClicks, reason?,
   //        before, after, held, plain}  (뒤 네 개는 core.js refitWithClicks와 같은 이름: before = oldBaseError, after = newBaseError,
-  //        held = locoError, plain = baseClickError). 거절되면 model은 기본 모델(받은 model이 이미 클릭으로 다시 맞춘 것이면 그 기본 9점 모델).
+  //        held = locoError, plain = baseClickError). 둘 다 못 쓰면 model은 기본 모델(받은 model이 이미 클릭으로 고친 것이면 그 기본 9점 모델).
+  // 돌려주는 모델에는 받은 모델의 다른 정보(method·calibratedAt·눈 열림 범위 등)가 그대로 남는다: method가 빠지면 탭을 옮길 때 저장된 보정이 버려진다
   // options: clickGuard | click_guard(0.06), clickSamples | click_samples(20, 최근 것만), minClicks(3), clickWeight(0.6, 클릭 weight 없을 때)
+  const MAX_SHIFT = .2;       // 이보다 큰 밀림은 잘못 누른 클릭으로 본다(화면 비율)
+  const SHIFT_CAUTION = 3;    // 클릭 n개의 어긋남을 n / (n + 이 값)만큼만 옮긴다. 클릭이 적을수록 조금만
+  function clickShift(residuals) {
+    const n = residuals.length;
+    if (!n) return [0, 0];
+    // 3개부터는 중앙값: 잘못 누른 클릭 하나에 끌려가지 않는다
+    const middle = values => { const s = [...values].sort((a, b) => a - b), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+    return [0, 1].map(k => middle(residuals.map(r => r[k])) * n / (n + SHIFT_CAUTION));
+  }
   function refitPoseWithClicks(model, clicks, options = {}) {
     const guard = options.clickGuard ?? options.click_guard ?? .06;
     const maxClicks = options.clickSamples ?? options.click_samples ?? 20;
     const minClicks = options.minClicks ?? 3;
     const clickWeight = options.clickWeight ?? .6;
     const rejected = (reason, extra = {}) => ({
-      model, accepted: false, reason, baseClickError: NaN, locoError: NaN, baseErrorDelta: NaN, oldBaseError: NaN, newBaseError: NaN,
+      model, accepted: false, refit: false, shift: [0, 0], reason, baseClickError: NaN, shiftError: NaN, locoError: NaN, baseErrorDelta: NaN, oldBaseError: NaN, newBaseError: NaN,
       usedClicks: 0, before: NaN, after: NaN, held: NaN, plain: NaN, ...extra,
     });
     if (!model || !Array.isArray(model.samples) || model.samples.length < MIN_RECORDS || (model.kind !== 'pose' && model.kind !== 'fallback')) return rejected('no-samples');
@@ -521,37 +533,55 @@
       if (model.kind === 'pose') {
         if (!rec.rot || !rec.origin || !projectGaze(THETA0, rec.g, rec.rot, rec.origin, {dYaw: 0, dPitch: 0, dOpen: 0})) return null;
       }
-      return {source: {...c, weight: rec.w}, frame: {...c, gaze: c.gazeNormalized ?? c.gaze}};
+      const target = take(c.target, 2);
+      return {source: {...c, target, weight: rec.w}, frame: {...c, target, gaze: c.gazeNormalized ?? c.gaze}};
     }).filter(Boolean);
-    if (recent.length < minClicks) return rejected('few-clicks', {usedClicks: recent.length});
+    if (!recent.length) return rejected('few-clicks');
     try {
+      const keepOffset = Array.isArray(model.offset) ? model.offset.slice() : [0, 0];
       const baseOnly = buildModel(base, fitOptions);
       const baseFrames = base.map(s => ({...s, gazeNormalized: undefined}));
       const oldBaseError = frameError(baseOnly, baseFrames);
-      const clickFrames = recent.map(c => c.frame).map(f => ({...f, target: take(f.target, 2)}));
+      const clickFrames = recent.map(c => c.frame);
       const baseClickError = frameError(baseOnly, clickFrames);
-      const all = [...base, ...recent.map(c => c.source)];
-      const next = buildModel(all, fitOptions);
-      const newBaseError = frameError(next, baseFrames);
-      // 클릭 하나씩 빼고 다시 맞춰 뺀 클릭을 맞혀 본다(전체 맞춤값에서 시작해 빠르게)
-      let sum = 0;
-      for (let j = 0; j < recent.length; j++) {
-        const partial = buildModel([...base, ...recent.filter((_, i) => i !== j).map(c => c.source)], {...fitOptions, init: next.params, maxIter: 10, fast: true});
-        const guess = predictPoseModel(partial, clickFrames[j]);
-        sum += guess ? (guess[0] - clickFrames[j].target[0]) ** 2 + (guess[1] - clickFrames[j].target[1]) ** 2 : 1;
+      // 1단계: 밀림. 기본 모델이 클릭마다 얼마나 어긋났나(고정 오프셋 CLICK_DRIFT를 켰으면 그만큼은 이미 고친 것)
+      const residuals = clickFrames.map(f => {
+        const guess = predictPoseModel({...baseOnly, offset: keepOffset}, f);
+        return guess ? [f.target[0] - guess[0], f.target[1] - guess[1]] : null;
+      }).filter(Boolean);
+      let shift = clickShift(residuals);
+      const checked = residuals.length >= minClicks;
+      const heldShift = checked ? residuals.reduce((sum, r, i) => { const s = clickShift(residuals.filter((_, j) => j !== i)); return sum + (r[0] - s[0]) ** 2 + (r[1] - s[1]) ** 2; }, 0) : 0;
+      const plainShift = checked ? residuals.reduce((sum, r) => sum + r[0] ** 2 + r[1] ** 2, 0) : 0;
+      if (Math.hypot(...shift) > MAX_SHIFT || (checked && heldShift >= plainShift)) shift = [0, 0];
+      const move = target => [target[0] - shift[0], target[1] - shift[1]];
+      const sources = recent.map(c => ({...c.source, target: move(c.source.target)}));
+      const frames = clickFrames.map(f => ({...f, target: move(f.target)}));
+      const shiftError = frameError(baseOnly, frames);
+      // 2단계: 밀림을 뺀 클릭으로 다시 맞춤
+      let next = null, newBaseError = oldBaseError, locoError = NaN;
+      if (recent.length >= minClicks) {
+        next = buildModel([...base, ...sources], fitOptions);
+        newBaseError = frameError(next, baseFrames);
+        // 클릭 하나씩 빼고 다시 맞춰 뺀 클릭을 맞혀 본다(전체 맞춤값에서 시작해 빠르게)
+        let sum = 0;
+        for (let j = 0; j < recent.length; j++) {
+          const partial = buildModel([...base, ...sources.filter((_, i) => i !== j)], {...fitOptions, init: next.params, maxIter: 10, fast: true});
+          const guess = predictPoseModel(partial, frames[j]);
+          sum += guess ? (guess[0] - frames[j].target[0]) ** 2 + (guess[1] - frames[j].target[1]) ** 2 : 1;
+        }
+        locoError = Math.sqrt(sum / recent.length);
       }
-      const locoError = Math.sqrt(sum / recent.length);
       const baseErrorDelta = newBaseError - oldBaseError;
-      const accepted = locoError < baseClickError && newBaseError <= oldBaseError + guard;
-      const stats = {baseClickError, locoError, baseErrorDelta, oldBaseError, newBaseError, usedClicks: recent.length,
+      const refit = next !== null && locoError < shiftError && baseErrorDelta <= guard;
+      const moved = shift.some(v => v !== 0);
+      const stats = {refit, shift, baseClickError, shiftError, locoError, baseErrorDelta, oldBaseError, newBaseError, usedClicks: recent.length,
         before: oldBaseError, after: newBaseError, held: locoError, plain: baseClickError};
-      const clicksCompact = recent.map(c => compactRecord(prepareRecord(c.source)));
-      const keepOffset = Array.isArray(model.offset) ? model.offset.slice() : [0, 0];
-      if (accepted) {
-        // 저장되는 samples는 기본 표본만(다음 번에도 기본 + 새 클릭 목록으로 다시 맞춘다)
-        return {model: {...next, samples: base, clicks: clicksCompact, refit: true, offset: keepOffset}, accepted: true, reason: null, ...stats};
-      }
-      return {model: model.refit ? {...baseOnly, samples: base, clicks: clicksCompact, refit: false, offset: keepOffset} : model, accepted: false, reason: 'gate', ...stats};
+      if (!refit && !moved && !model.refit && !model.shift) return {model, accepted: false, reason: recent.length < minClicks ? 'few-clicks' : 'gate', ...stats};
+      // 저장되는 samples는 기본 표본만(다음 번에도 기본 + 새 클릭 목록으로 다시 맞춘다)
+      const result = {...model, ...(refit ? next : baseOnly), samples: base, clicks: recent.map(c => compactRecord(prepareRecord(c.source))), refit, offset: keepOffset};
+      if (moved) result.shift = shift; else delete result.shift;
+      return {model: result, accepted: refit || moved, reason: refit || moved ? null : 'gate', ...stats};
     } catch {
       return rejected('fit-failed', {usedClicks: recent.length});
     }

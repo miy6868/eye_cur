@@ -22,7 +22,7 @@
     // 서버 설정이 오기 전 fast의 lead_ms·settle_ms·collect_ms·min_records·timeout_ms는 fast_cal.js FAST_CAL_DEFAULTS를 쓴다.
     // bottom_settle_ms·min_collect_ms·revisit_points·revisit_error·lock_records·lock_mad_rad·lock_mad_mm은 fast 전용이고 서버가 보내면 덮어쓴다
     calibration: {lead_ms: 2500, move_ms: 800, settle_ms: 800, collect_ms: 600, min_records: 3, timeout_ms: 2100, max_error: .15, smoothing: 3, gaze_input: 'plane', click_refit: true, click_samples: 20, click_max_px: 200, click_guard: .06,
-      mode: 'fast', bottom_settle_ms: 800, min_collect_ms: 1000, revisit_points: 3, revisit_error: .12, dark_face: 45, lock_records: 6, lock_mad_rad: .025, lock_mad_mm: 24},
+      mode: 'fast', bottom_settle_ms: 800, min_collect_ms: 1000, revisit_points: 3, revisit_error: .12, dark_room: 60, lock_records: 6, lock_mad_rad: .025, lock_mad_mm: 24},
     scroll: {band: .25, min_px: 150, max_px: 1200},
     keyboard: {height: 75},
   };
