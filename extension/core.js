@@ -16,7 +16,7 @@
   // 조정 값. 실제 값은 config.toml에 있고, 서버가 연결되면 settings 메시지로 보내 configure()가 덮어쓴다.
   // SETTINGS.calibration 등 여기 숫자는 서버 settings가 오기 전·테스트에서 쓰는 기본값일 뿐이라 config.toml과 달라도 된다(빠른 보정 시간 값은 settings가 온 뒤 config.toml 값이 쓰인다). 각 값의 뜻은 config.toml 주석
   const SETTINGS = {
-    click: {mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
+    click: {enabled: true, mode: 'mouth', mouth_min_ms: 500, mouth_max_ms: 2000, mouth_cooldown_ms: 800, eyes_min_ms: 600, eyes_max_ms: 2000, eyes_cooldown_ms: 800},
     select: {dwell_ms: 300, switch_margin_px: 30, method: 'nearest', bayes_half_life_ms: 400, bayes_dwell_ms: 150, bayes_share: .35, bayes_sigma_px: 25, bayes_none_sigmas: 2},
     // mode: 'fast'(점 9개를 한 번씩 + 안 맞은 점 다시) | 'standard'(점 9개 × 2바퀴 = 18단계).
     // 서버 설정이 오기 전 fast의 lead_ms·settle_ms·collect_ms·min_records·timeout_ms는 fast_cal.js FAST_CAL_DEFAULTS를 쓴다.
@@ -315,6 +315,13 @@
       return click;
     }
   }
+  // 클릭 끔(config [click] enabled = false): 입도 눈도 보지 않는다. 늘 쉬는 중이라 시선은 멈추지 않는다
+  class NoClick {
+    get active() { return false; }
+    result = null; started = null; target = null;
+    reset() {}
+    update() { return null; }
+  }
   // 입을 벌리고 있는 동안 '지금 다물면 무엇이 되는지': 'wait'(너무 짧음) | 'click' | 'menu'. 화면의 진행 고리가 쓴다
   function mouthPhase(elapsed) {
     return elapsed > CLICK.mouth_max_ms ? 'menu' : elapsed >= CLICK.mouth_min_ms ? 'click' : 'wait';
@@ -594,7 +601,7 @@
   function distanceToRect(x, y, rect) {
     return Math.hypot(Math.max(rect[0] - x, 0, x - rect[0] - rect[2]), Math.max(rect[1] - y, 0, y - rect[1] - rect[3]));
   }
-  const core = {GAZE_INPUTS, gazeInput, selectGaze, calibrationOrder, predictFrame, POSE_FILTER_NAME, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
+  const core = {GAZE_INPUTS, gazeInput, selectGaze, calibrationOrder, predictFrame, POSE_FILTER_NAME, clickSample, refitWithClicks, fit, predict, Blink, MouthClick, NoClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, OneEuroFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, distanceToRect, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure};
   // 선택 모듈을 (다시) 연결한다. 맨 위 프레임에는 manifest content_scripts가 core.js를 먼저 넣고 worker.js가 나중에 모듈들을 주입하므로
   // (core.js는 두 번째부터 위의 guard로 바로 끝난다) content.js가 시작할 때 이 함수를 불러 늦게 들어온 모듈을 붙인다
   function refreshModules() {

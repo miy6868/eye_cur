@@ -1,4 +1,5 @@
-"""배경: 해질녘 언덕 풀밭.  blender -b --factory-startup -P env.py -- build | preview | tile i n | mask | (합치기) stitch n"""
+"""배경: 해질녘 언덕 풀밭.  blender -b --factory-startup -P env.py -- build | preview | tile i n | mask | (합치기) stitch n | over
+over: 게임 여백까지 풀밭이 이어지게 16:9 바깥(양옆 OX, 아래 OY)만 더 구워 out/env/back.png 둘레에 붙인다(가운데 그림은 그대로)"""
 import sys, os, math
 B = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, B)
 import bpy, numpy as np
@@ -9,6 +10,7 @@ W = B + '/wip/env/'; OUT = B + '/out/env/'; BLEND = W + 'env.blend'
 rng = np.random.default_rng(11)
 CS, SN = math.cos(SLOPE), math.sin(SLOPE)
 HP = np.array([tuple(h) for h in HOLES])
+OX, OY = .1, .15                              # 16:9 그림 밖으로 더 굽는 비율(왼쪽·오른쪽 각각, 아래). pack_mole.py OVER와 같게
 DROP = .18                                    # 풀밭은 구멍 평면보다 조금 낮다 = 둔덕 높이
 
 # ---------- 도우미 ----------
@@ -234,11 +236,20 @@ def clover(mat):
 
 def place(n, x0=-9.6, x1=9.6, y0=21.3, y1=38.2):
     x = rng.uniform(x0, x1, n); y = rng.uniform(y0, y1, n); k = np.abs(x) < y*.232+.7; return x[k], y[k]
+def place_over(n, x0=-9.6, x1=9.6, y0=21.3, y1=38.2):
+    """place()가 비워 둔 바깥. 밀도는 같게"""
+    X, Y0 = 11.2, 19.8; n = int(n*(2*X*(y1-Y0))/((x1-x0)*(y1-y0))); x = rng.uniform(-X, X, n); y = rng.uniform(Y0, y1, n)
+    k = ((np.abs(x) >= y*.232+.7) | (y < y0) | (np.abs(x) > x1)) & (np.abs(x) < y*.232*(1+2*OX)+.8); return x[k], y[k]
 def cap(lx, ly, i):
     """구멍 앞에서 구멍을 가리지 않을 최대 풀 높이"""
     d = -ly-np.sqrt(np.clip(1-lx**2, 0, 1)); g = np.where(i < 3, .23, .31); side = sm(1.25, 2.1, np.abs(lx))
     return np.where(ly < .3, .10+g*np.clip(d, 0, 9)+side*.25, 9)
-def build_plants():
+def build_over():
+    """바깥에만 풀·앞 풀·숲을 더 심는다. 난수를 따로 써서 가운데는 달라지지 않는다"""
+    global rng, place
+    keep = rng, place; rng, place = np.random.default_rng(77), place_over
+    build_plants(over=True); rng, place = keep
+def build_plants(over=False):
     gm = leafmat('Grass', grass_col, .5, rough=.42); tufts = coll('tuft', [tuft(f'tuft{i}', gm) for i in range(14)])
     def lay(name, n, hf, edge0, edge1, tk):
         x, y = place(n); lx, ly, r, i = local(x, y); p = np.c_[x, y, 0*x]
@@ -248,8 +259,13 @@ def build_plants():
         h = np.minimum(hf(p, len(x)), cap(lx, ly, i)*(.8+.4*rng.random(len(x)))); h = h*(.45+.55*sm(1.45, 2.3, r))*(1-.6*trod(x, y)); ok = h > .05
         x, y, h = x[ok], y[ok], h[ok]; h *= 1-.35*sm(34.5, 36.5, y); n = len(x); s = (.75+.4*rng.random(n))*np.clip(h/.3, .55, 1.15)
         instancer(name, np.c_[x, y, terrain(x, y)-.02], np.c_[rng.normal(size=(n, 2))*.13, rng.random(n)*6.283], np.c_[s, s, h/.8], rng.integers(0, 14, n), tufts); print(name, n, 'tufts', n*24, 'blades')
-    lay('GrassLow', 17000, lambda p, n: .15+.12*rng.random(n), 1.42, 1.75, .72)
-    lay('GrassHigh', 9500, lambda p, n: (.20+.42*sm(-.15, .5, nz(p, .5, 3, 9)))*(.7+.55*rng.random(n)), 1.6, 2.2, 1)
+    X_ = 'Over' if over else ''
+    lay('GrassLow'+X_, 17000, lambda p, n: .15+.12*rng.random(n), 1.42, 1.75, .72)
+    lay('GrassHigh'+X_, 9500, lambda p, n: (.20+.42*sm(-.15, .5, nz(p, .5, 3, 9)))*(.7+.55*rng.random(n)), 1.6, 2.2, 1)
+    if over:                                  # 화면 앞 풀을 양옆으로 잇는다
+        n = 110; fx = rng.uniform(.01, OX+.06, n); fx = np.where(rng.random(n) < .5, -fx, 1+fx); d = rng.uniform(13, 16, n); tip = .93+.05*sm(0, .08, np.minimum(np.abs(fx), np.abs(1-fx)))+rng.normal(size=n)*.015
+        top = (.5-tip)/F*d; h = .62+.3*rng.random(n); s = .8+.4*rng.random(n)
+        instancer('FrontOver', np.c_[(fx-.5)*ASPECT/F*d, d, top-h], np.c_[rng.normal(size=(n, 2))*.1, rng.random(n)*6.28], np.c_[s, s, h/.85], rng.integers(0, 14, n), tufts); return
     # 클로버 무리, 꽃 무리
     def clump(n, cen, spread):
         k = rng.integers(0, len(cen), n); return cen[k, 0]+rng.normal(size=n)*spread, cen[k, 1]+rng.normal(size=n)*spread*1.5
@@ -290,7 +306,9 @@ def build_far():
         x = rng.uniform(-xh, xh, n); dy = rng.uniform(0, 5, n)
         z = prof(x)-.10*(5-dy)-.35; s = sc*(.65+.6*rng.random(n)**2); con = nz(np.c_[x, 0*x, 0*x+seed], .22, 2) > .08
         instancer('Forest'+name, np.c_[x, d+dy, z], np.c_[0*x, 0*x, rng.random(n)*6.28], np.c_[s, s, s*1.05], np.where(con, rng.integers(3, 5, n), rng.integers(0, 3, n)), ts)
-        xs = np.linspace(-xh, xh, 80); v = np.r_[np.c_[xs, 0*xs+d+5, prof(xs)-.1], np.c_[xs, 0*xs+d-3, prof(xs)-4]]; k = NT('Hill'+name)
+        g2 = np.random.default_rng(90+seed); n2 = n//7; x = g2.uniform(1, 1.16, n2)*xh*g2.choice((-1, 1), n2); dy = g2.uniform(0, 5, n2)  # 바깥 숲(가운데 난수는 그대로)
+        s = sc*(.65+.6*g2.random(n2)**2); instancer('ForestOver'+name, np.c_[x, d+dy, prof(x)-.10*(5-dy)-.35], np.c_[0*x, 0*x, g2.random(n2)*6.28], np.c_[s, s, s*1.05], np.where(nz(np.c_[x, 0*x, 0*x+seed], .22, 2) > .08, g2.integers(3, 5, n2), g2.integers(0, 3, n2)), ts)
+        xs = np.linspace(-xh*1.2, xh*1.2, 80); v = np.r_[np.c_[xs, 0*xs+d+5, prof(xs)-.1], np.c_[xs, 0*xs+d-3, prof(xs)-4]]; k = NT('Hill'+name)
         obj('Hill'+name, mesh('Hill'+name, v, [(i, i+1, i+81, i+80) for i in range(79)], k.out(k.n('ShaderNodeBsdfDiffuse', {0: c(.05, .08, .02)}).outputs[0], hz, hc)))
 def fbm(h, w, cy, cx, o, sd):
     g = np.random.default_rng(sd); a = np.zeros((h, w)); am = 1; tot = 0
@@ -322,10 +340,10 @@ def sky_image(w=1920, h=1080):
 def build_sky():
     im = sky_image(); h, w, _ = im.shape; g = bpy.data.images.new('Sky', w, h, float_buffer=True, alpha=False); g.colorspace_settings.name = 'Linear Rec.709'
     a = np.ones((h, w, 4), np.float32); a[..., :3] = im[::-1]; g.pixels.foreach_set(a.ravel()); g.update(); g.filepath_raw = W+'sky.exr'; g.file_format = 'OPEN_EXR'; g.save()
-    k = NT('SkyM'); mat = k.out(k.n('ShaderNodeEmission', {0: k.n('ShaderNodeTexImage', image=g, extension='EXTEND').outputs[0]}).outputs[0])
-    m = mesh('SkyP', [unproject(-.05, 1.05, 900), unproject(1.05, 1.05, 900), unproject(1.05, -.05, 900), unproject(-.05, -.05, 900)], [(0, 1, 2, 3)], mat)
+    k = NT('SkyM'); mat = k.out(k.n('ShaderNodeEmission', {0: k.n('ShaderNodeTexImage', image=g, extension='MIRROR').outputs[0]}).outputs[0])
+    m = mesh('SkyP', [unproject(-.15, 1.05, 900), unproject(1.15, 1.05, 900), unproject(1.15, -.05, 900), unproject(-.15, -.05, 900)], [(0, 1, 2, 3)], mat)
     uv = m.uv_layers.new(); 
-    for l, q in zip(uv.data, ((-.05, -.05), (1.05, -.05), (1.05, 1.05), (-.05, 1.05))): l.uv = q
+    for l, q in zip(uv.data, ((-.15, -.05), (1.15, -.05), (1.15, 1.05), (-.15, 1.05))): l.uv = q
     o = obj('Sky', m)
     for q in ('diffuse', 'glossy', 'transmission', 'shadow', 'volume_scatter'): setattr(o, 'visible_'+q, False)
 
@@ -341,7 +359,7 @@ def maskmat():
     e = k.n('ShaderNodeEmission', {0: c(1, 1, 1), 1: tot}); return k.out(e.outputs[0])
 
 def build():
-    s = base.reset(); build_sky(); build_far(); build_ground(); build_plants(); maskmat().use_fake_user = True
+    s = base.reset(); build_sky(); build_far(); build_ground(); build_plants(); build_over(); maskmat().use_fake_user = True
     cam = base.setup(s, samples=80); d = cam.data.dof; d.use_dof = True; d.focus_distance = 28.5; d.aperture_fstop = 2.0
     bpy.data.objects['Sun'].data.energy = 10; bpy.data.objects['Key'].data.energy = 1.35; s.render.use_persistent_data = False
     bpy.ops.wm.save_as_mainfile(filepath=BLEND, compress=False)
@@ -351,6 +369,20 @@ def render(path, scale=1, samples=80, y=None):
     bpy.ops.render.render(write_still=True)
 def rows(i, n, ov=16):
     e = np.linspace(0, 1080, n+1).astype(int); return max(0, e[i]-ov), min(1080, e[i+1]+ov)
+def over(samples=64, sc=1, ov=48):
+    s = bpy.context.scene; r = s.render; cam = s.camera.data; k = 1+OY; W2, H2 = round(1920*(1+2*OX)), round(1080*k); PX = round(1920*OX)
+    cam.lens /= k; cam.shift_y = -OY/2/k; cam.dof.aperture_fstop /= k   # 가운데 배율과 흐림은 그대로, 아래로만 넓힌다
+    r.resolution_x, r.resolution_y, r.resolution_percentage = W2, H2, int(100*sc); s.cycles.samples = samples; r.use_border = r.use_crop_to_border = True
+    parts = {'l': (0, PX+ov, 0, 1080), 'r': (W2-PX-ov, W2, 0, 1080), 'b': (0, W2, 1080-ov, H2)}
+    for n, (x0, x1, y0, y1) in parts.items():
+        r.border_min_x, r.border_max_x, r.border_min_y, r.border_max_y = x0/W2, x1/W2, 1-y1/H2, 1-y0/H2; r.filepath = W+f'over_{n}.png'; bpy.ops.render.render(write_still=True)
+    if sc != 1: return
+    im = np.zeros((H2, W2, 3)); f = np.linspace(0, 1, ov)
+    for n in 'lr': x0, x1, y0, y1 = parts[n]; im[y0:y1, x0:x1] = load(W+f'over_{n}.png')[..., :3]
+    c = load(OUT+'back.png')[..., :3]; c = c[:1080, -1920-PX:][:, :1920] if c.shape[1] > 1920 else c   # 이미 넓힌 그림이면 가운데만
+    w = np.ones(1920); w[:ov] = f; w[-ov:] = f[::-1]; a = im[:1080, PX:PX+1920]; im[:1080, PX:PX+1920] = a*(1-w)[None, :, None]+c*w[None, :, None]
+    x0, x1, y0, y1 = parts['b']; b = load(W+'over_b.png')[..., :3]; w = np.ones(y1-y0); w[:ov] = f; im[y0:y1] = im[y0:y1]*(1-w)[:, None, None]+b*w[:, None, None]
+    g = bpy.data.images.new('o', W2, H2); o = np.ones((H2, W2, 4), np.float32); o[..., :3] = im[::-1]; g.pixels.foreach_set(o.ravel()); g.filepath_raw = OUT+'back.png'; g.file_format = 'PNG'; g.save()
 def load(p):
     g = bpy.data.images.load(p); g.colorspace_settings.name = 'Non-Color'; a = np.empty(g.size[0]*g.size[1]*4, np.float32); g.pixels.foreach_get(a); return a.reshape(g.size[1], g.size[0], 4)[::-1].copy()
 
@@ -362,6 +394,7 @@ if __name__ == '__main__':
     if a[0] == 'preview': render(W+'preview.png', 1/2, 14)
     if a[0] == 'crop': render(W+'crop.png', 1, 24, (int(a[1]), int(a[2])))
     if a[0] == 'tile': render(W+f'tile{a[1]}.png', 1, 64, rows(int(a[1]), int(a[2])))
+    if a[0] == 'over': over(*([12, .4] if len(a) > 1 else []))
     if a[0] == 'mask':
         bpy.context.view_layer.material_override = bpy.data.materials['MaskM']; bpy.data.objects['Sky'].hide_render = True; s.world.node_tree.nodes.clear()
         s.cycles.use_denoising = False; s.cycles.max_bounces = 0; s.view_settings.view_transform = 'Standard'; s.view_settings.look = 'None'; s.render.image_settings.color_mode = 'BW'

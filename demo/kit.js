@@ -12,19 +12,21 @@ const easeOutBack = t => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2; //
 const rgba = ([r, g, b], a = 1) => `rgba(${r},${g},${b},${a})`;
 const $ = selector => document.querySelector(selector);
 
-// 무대(gaze.js의 stageRect) 크기 캔버스. 좌표는 CSS px로 쓰고 실제 픽셀은 DPR배.
+// 창 전체 캔버스. 좌표의 원점과 view.w/h는 무대(gaze.js의 stageRect)이고, 배경은 view.full(창 전체를 무대 좌표로 나타낸 자리)에 그린다.
+// 좌표는 CSS px로 쓰고 실제 픽셀은 DPR배.
 // minH를 주면 무대가 그보다 낮을 때 게임 좌표를 minH 높이로 두고 통째로 줄여 그린다(속도·크기의 px 상수가 그대로 맞는다).
 // view.k = 게임 좌표 1이 화면에서 몇 px인지. 이때 시선은 gaze.x / view.k로 쓴다
 function setupCanvas(canvas, onResize, {minH = 0} = {}) {
-  const view = {ctx: canvas.getContext('2d'), w: 0, h: 0, k: 1};
+  const view = {ctx: canvas.getContext('2d'), w: 0, h: 0, k: 1, full: {x: 0, y: 0, w: 0, h: 0}};
   function resize() {
     const stage = stageRect();
-    // 캔버스·위쪽 띠·시작 화면·가운데 글자의 자리(style.css)
+    // 위쪽 띠·시작 화면·가운데 글자의 자리(style.css)
     for (const side of ['x', 'y', 'w', 'h']) document.documentElement.style.setProperty(`--stage-${side}`, `${stage[side]}px`);
     view.k = minH ? Math.min(1, stage.h / minH) : 1;
     view.w = stage.w / view.k; view.h = stage.h / view.k;
-    canvas.width = Math.round(stage.w * DPR); canvas.height = Math.round(stage.h * DPR);
-    view.ctx.setTransform(DPR * view.k, 0, 0, DPR * view.k, 0, 0);
+    view.full = {x: -stage.x / view.k, y: -stage.y / view.k, w: innerWidth / view.k, h: innerHeight / view.k};
+    canvas.width = Math.round(innerWidth * DPR); canvas.height = Math.round(innerHeight * DPR);
+    view.ctx.setTransform(DPR * view.k, 0, 0, DPR * view.k, stage.x * DPR, stage.y * DPR);
     onResize?.(view);
   }
   addEventListener('resize', resize);

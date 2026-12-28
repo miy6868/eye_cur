@@ -63,13 +63,14 @@
 
   // 칠판: 답 칸은 네 귀퉁이 끝으로 빼고, 가운데는 비워 문제와 '어느 쪽에 어떤 숫자'를 보여 준다.
   // 답을 읽으러 칸을 보면 그대로 골라져 버렸다(사용자). 가운데에서 다 읽고 고를 칸만 보러 가게 한다
-  function build({w, h}) {
+  function build({w, h, full}) {
     const tw = Math.min(w * .3, 560), th = h * .26; // 위 칸은 위쪽 띠에 가리지 않는 높이부터
     [[.18, .28], [.82, .28], [.18, .8], [.82, .8]].forEach(([fx, fy], i) => Object.assign(tiles[i], {x: fx * w, y: fy * h, w: tw, h: th}));
     Object.assign(problem, {x: w / 2, y: h * .5, size: Math.min(w * .06, h * .08)});
     // 가운데 미리 보기: 문제 둘레 네 방향에 각 칸의 숫자(칸과 같은 방향)
     const dx = w * .09, dy = h * .16; // 칸 밖 여유(LOOK_PAD)에 닿지 않게 가운데 쪽에 둔다
     tiles.forEach((tile, i) => Object.assign(tile, {hint: {x: w / 2 + (i % 2 ? dx : -dx), y: h * .5 + (i < 2 ? -dy : dy), dir: [i % 2 ? 1 : -1, i < 2 ? -1 : 1]}}));
+    ({w, h} = full); // 칠판은 창 전체, 칸과 문제는 무대 안
     const frame = Math.min(w, h) * .03;
     scene.board = sprite(w, h, g => {
       const wood = g.createLinearGradient(0, 0, w, h);
@@ -278,10 +279,10 @@
     }
   }
   function draw(dt) {
-    const {w, h} = view;
+    const {x, y, w, h} = view.full;
     ctx.save();
     shake.apply(ctx, dt);
-    ctx.drawImage(scene.board, -10, -10, w + 20, h + 20);
+    ctx.drawImage(scene.board, x - 10, y - 10, w + 20, h + 20);
     tiles.forEach(drawTile);
     drawWaves();
     drawHints();
@@ -289,7 +290,7 @@
     parts.draw(ctx);
     popups.draw(ctx);
     ctx.restore();
-    ctx.drawImage(scene.vignette, 0, 0, w, h);
+    ctx.drawImage(scene.vignette, x, y, w, h);
   }
 
   function start(chosen = mode) {

@@ -9,8 +9,9 @@ from PIL import Image
 
 LAYOUT = [(.25, .47, .78), (.5, .47, .78), (.75, .47, .78), (.2, .8, 1), (.5, .8, 1), (.8, .8, 1)]  # mole.html LAYOUT과 같아야 한다
 SIDE, AX, AY = 3.2, .5, .8     # 구운 틀: 한 변 = 반지름 3.2배, 구멍 중심 위치
+OVER = (.1, .15)               # 배경이 16:9 밖으로 더 있는 비율(왼쪽·오른쪽 각각, 아래). env.py OX, OY
 FRAMES, COLS = 16, 4
-SIZES = {'small': (1152, 648, 90, 11), 'large': (1920, 1080, 160, 32)}  # 배경 크기, 구멍 반지름당 픽셀, 디코드 상한 MB
+SIZES = {'small': (1152, 648, 90, 11), 'large': (1920, 1080, 160, 32)}  # 배경 가운데 16:9의 크기, 구멍 반지름당 픽셀, 디코드 상한 MB
 MAX_FILES = 2.5e6
 PAD = 2
 
@@ -79,8 +80,10 @@ def front(back, mask):
 
 def pack(a, name, back, mask):
     w, h, ppr, limit = SIZES[name]
-    back, mask = back.resize((w, h), Image.LANCZOS), mask.resize((w, h), Image.LANCZOS)
-    images, atlas = {'back': back}, {'rx': min(w * .1, h * .15)}
+    wide, mask = back.resize((round(w * (1 + 2 * OVER[0])), round(h * (1 + OVER[1]))), Image.LANCZOS), mask.resize((w, h), Image.LANCZOS)
+    left = round(w * OVER[0])
+    back = wide.crop((left, 0, left + w, h))  # 가운데 16:9
+    images, atlas = {'back': wide}, {'rx': min(w * .1, h * .15), 'over': OVER}
     images['front'], atlas['front'] = front(back, mask)
     for key, prefix in (('mole', 'normal'), ('gold', 'gold')):
         images[key], atlas[key] = sheet(a.mole, prefix, ppr)
@@ -110,6 +113,8 @@ def main():
     a = ap.parse_args()
     back = Image.open(a.back / 'back.png').convert('RGB')
     mask = Image.open(a.back / 'front_mask.png').convert('L')
+    if abs(back.width / back.height - 16 / 9 * (1 + 2 * OVER[0]) / (1 + OVER[1])) > .01:
+        sys.exit('배경이 여백까지 구워지지 않았습니다. env.py -- over를 먼저 돌리세요')
     for name in SIZES:
         pack(a, name, back, mask)
 

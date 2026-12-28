@@ -61,7 +61,7 @@
   let ship = {x: view.w / 2, y: view.h * .8, roll: 0};
   let planet = makePlanet();
 
-  function build({ctx, w, h}) {
+  function build({ctx, full: {x: left, w, h}}) { // 배경은 창 전체
     scene.bg = ctx.createLinearGradient(0, 0, 0, h);
     scene.bg.addColorStop(0, '#030407'); scene.bg.addColorStop(1, '#06070b');
     // 은하수: 옅은 회백색 띠. 위아래가 이어지게(타일) 그려서 끝없이 흘려 보낸다. 흐릿한 그림이라 작게 그려 늘린다
@@ -83,7 +83,7 @@
     scene.danger = vignette(w, h, [255, 30, 30], .55);
     stars = Array.from({length: Math.round(w * h / 5000)}, () => {
       const z = Math.random() ** 2;
-      return {x: rand(0, w), y: rand(0, h), z, size: .5 + z * 1.4, a: .2 + z * .7, color: pick(['#ffffff', '#ffffff', '#dfe6ff', '#fff1dc'])};
+      return {x: left + rand(0, w), y: rand(0, h), z, size: .5 + z * 1.4, a: .2 + z * .7, color: pick(['#ffffff', '#ffffff', '#dfe6ff', '#fff1dc'])};
     });
   }
   function makeRock() {
@@ -145,11 +145,11 @@
     rocks.push({x, y: -r - 10, r, vx, vy, rot: rand(0, TAU), spin: rand(-1.5, 1.5), sprite: pick(ROCKS), closest: 1e9, near: false});
   }
   function start() {
-    const {w, h} = view;
+    const {w} = view;
     state = 'ready'; readyUntil = t + 1.6;
     rocks = []; cells = []; fuel = 100; score = 0; elapsed = 0; sector = 1; rockIn = .6; cellIn = 3; shield = 3; hearts = HEARTS; slow = 1;
     record = {cells: 0, near: 0};
-    ship = {x: w / 2, y: h + 80, roll: 0};
+    ship = {x: w / 2, y: view.full.h + 80, roll: 0};
     $('#start').hidden = $('#over').hidden = true;
     banner('준비', '우주선이 시선을 따라 움직입니다', 0);
     Sound.play('start');
@@ -185,11 +185,11 @@
   }
 
   function update(dt, realDt) {
-    const {w, h} = view;
+    const {w, h, full} = view;
     scroll += speed() * dt;
-    for (const s of stars) { s.y += speed() * (.08 + s.z * .5) * dt; if (s.y > h) { s.y -= h; s.x = rand(0, w); } }
+    for (const s of stars) { s.y += speed() * (.08 + s.z * .5) * dt; if (s.y > full.h) { s.y -= full.h; s.x = full.x + rand(0, full.w); } }
     planet.y += planet.speed * dt * speed() / 170;
-    if (planet.y - planet.s.h / 2 > h) planet = makePlanet();
+    if (planet.y - planet.s.h / 2 > full.h) planet = makePlanet();
 
     // 우주선: 시작 화면에서는 혼자 흔들리고, 게임 중에는 시선을 늦게 따라간다
     const playing = state === 'ready' || state === 'play';
@@ -246,8 +246,8 @@
       }
       if (state === 'play' && fuel <= 0) { fuel = 0; drift(); }
     }
-    rocks = rocks.filter(r => !r.gone && r.y < h + 90);
-    cells = cells.filter(c => !c.got && c.y < h + 50);
+    rocks = rocks.filter(r => !r.gone && r.y < full.h + 90);
+    cells = cells.filter(c => !c.got && c.y < full.h + 50);
     parts.update(dt); popups.update(realDt);
     if (state === 'dying') { slow = Math.min(1, slow + realDt * .45); if (t > endAt) showOver(); }
   }
@@ -298,12 +298,12 @@
     ctx.restore();
   }
   function draw(dt) {
-    const {w, h} = view;
+    const {x, y, w, h} = view.full;
     ctx.save();
     shake.apply(ctx, dt);
-    ctx.fillStyle = scene.bg; ctx.fillRect(-40, -40, w + 80, h + 80);
+    ctx.fillStyle = scene.bg; ctx.fillRect(x - 40, y - 40, w + 80, h + 80);
     const n = scene.nebula, off = (scroll * .04) % n.h;
-    ctx.drawImage(n, 0, off - n.h, w, n.h); ctx.drawImage(n, 0, off, w, n.h);
+    ctx.drawImage(n, x, off - n.h, w, n.h); ctx.drawImage(n, x, off, w, n.h);
     drawSprite(ctx, planet.s, planet.x, planet.y);
     const streak = Math.max(0, speed() - 380) * .035; // 빨라지면 별이 줄처럼 늘어난다
     for (const s of stars) { // 우주에서는 별이 반짝이지 않는다
@@ -320,9 +320,9 @@
     drawShip();
     popups.draw(ctx);
     ctx.restore();
-    ctx.drawImage(scene.vignette, 0, 0, w, h);
-    if (state === 'play' && fuel < 25) { ctx.globalAlpha = .45 + .35 * Math.sin(t * 8); ctx.drawImage(scene.danger, 0, 0, w, h); ctx.globalAlpha = 1; }
-    if (flash > 0) { ctx.fillStyle = `rgba(255,240,220,${flash})`; ctx.fillRect(0, 0, w, h); flash = Math.max(0, flash - dt * 2.5); }
+    ctx.drawImage(scene.vignette, x, y, w, h);
+    if (state === 'play' && fuel < 25) { ctx.globalAlpha = .45 + .35 * Math.sin(t * 8); ctx.drawImage(scene.danger, x, y, w, h); ctx.globalAlpha = 1; }
+    if (flash > 0) { ctx.fillStyle = `rgba(255,240,220,${flash})`; ctx.fillRect(x, y, w, h); flash = Math.max(0, flash - dt * 2.5); }
   }
 
   let shown = {};

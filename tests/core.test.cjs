@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
+const {OneEuroFilter, FILTERS, DEFAULT_FILTER, BayesSelector, GAZE_INPUTS, gazeInput, selectGaze, clickSample, refitWithClicks, Blink, MouthClick, NoClick, NearestSelector, MovingAverage, ExponentialSmoothing, FixationFilter, RateMeter, jitter, sameLayout, fit, predict, distanceToRect, CALIBRATION_POINTS, CALIBRATION_ORDER, gazeRecord, medianGaze, fitPoints, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = require('../extension/core.js');
 const frame = (time, closed = false, valid = true) => ({time, closed, valid});
 
 test('ordinary blink does not click', () => {
@@ -315,6 +315,16 @@ test('mouthPhase tells what closing the mouth would do now', () => {
   assert.equal(mouthPhase(500), 'click');
   assert.equal(mouthPhase(2000), 'click');
   assert.equal(mouthPhase(2100), 'menu');
+});
+
+test('NoClick ignores a long open mouth and closed eyes', () => {
+  assert.equal(SETTINGS.click.enabled, true);
+  const clicker = new NoClick();
+  for (let time = 0; time < 6000; time += 100) {
+    const open = time % 3000 < 2500;
+    assert.equal(clicker.update({valid: true, mouthOpen: open, closed: open, closing: open, eyesReady: true, time}, 'a'), null);
+    assert.equal(clicker.active, false); assert.equal(clicker.result, null);
+  }
 });
 
 test('configure takes config.toml values of the right type and click timing follows them', () => {

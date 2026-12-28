@@ -13,6 +13,7 @@ const MoleFX = (() => {
   let fxImg = null;
   const frameSets = [];
   let viewW = 1280;
+  let edge = 0; // 무대 밖으로 보이는 폭
   let viewH = 720;
   let stageScale = 1;
   let nowT = 0;
@@ -218,7 +219,7 @@ const MoleFX = (() => {
 
   function resize(view) {
     ensureCloudSprite();
-    viewW = view.w; viewH = view.h;
+    viewW = view.w; viewH = view.h; edge = Math.max(-view.full.x, view.full.h - view.h);
     stageScale = Math.min(viewW / 1280, viewH / 720);
     resetAmbient();
   }
@@ -384,7 +385,7 @@ const MoleFX = (() => {
     cloud.x += cloud.speed * step;
     if (cloud.x > 1.25) cloud.x = -0.25;
 
-    const pad = 20;
+    const pad = 20 + edge;
     for (let i = 0; i < MAX_AMBIENT; i++) {
       const a = ambient[i];
       if (a.midge) {

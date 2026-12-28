@@ -35,7 +35,7 @@
 - 입을 `[click]` 최대 시간보다 오래 벌렸다 다물면(`MouthClick`/`Blink`의 `result === 'long'`) content.js `setMode('menu')`. 메뉴·탭·키보드 버튼은 shadow DOM `#overlay`의 `<button>`이고 `candidates()`가 페이지 요소와 같은 후보로 넣는다(`overlay: true`, 누르면 `element.click()`). 메뉴·탭 화면이면 그 버튼만 후보. 스크롤 모드는 대상 선택 대신 보이지 않는 끝내기 버튼(`scrollExit`)이 입 클릭 대상.
 - 가상 키보드: 조합 중인 단어의 누른 키(`kb.jamo`)를 es-hangul `assemble`로 글자로 만들고, `textChange`로 바뀐 끝부분만 `GazeDOM.type`(execCommand delete/insertText)으로 고친다. 추천은 `words/*.json`을 `disassemble`한 자모 앞부분으로 찾는다(`suggest`).
 - 대상 선택은 `NearestSelector`(기본)와 `BayesSelector`(`B` 키 또는 config `[select] method`). 둘 다 로컬이고 외부 API는 쓰지 않는다(예전 Jev API 연동은 삭제).
-- 클릭 기본은 입 벌리기(`MouthClick`). config.toml `[click] mode = "eyes"`면 양눈 감기(`Blink`).
+- 클릭 기본은 입 벌리기(`MouthClick`). config.toml `[click] enabled = false`면 클릭·메뉴를 아예 끄고(`NoClick`, 입을 벌려도 시선이 멈추지 않는다), `mode = "eyes"`면 양눈 감기(`Blink`).
 
 ## 파일 지도
 | 파일 | 역할 · 코드만 봐선 모르는 것 |
@@ -63,7 +63,7 @@
 | `extension/words/ko.json`, `en.json` | 추천 단어(빈도순). `scripts/build_words.py`로 생성, CC-BY-SA 4.0 |
 | `my_words.txt` | 사용자가 직접 넣는 추천 단어(한 줄에 하나, `#` 뒤 무시). 서버가 `settings.words`로 보내고 content.js가 빈도 목록 끝에 붙인다(우선순위 없이 같은 단어 취급, 사용자 요청). 한글이 있으면 한글 키보드용. ANSI로 저장돼 못 읽으면 연결은 유지하고 빈 목록 |
 | `extension/popup.html`, `popup.js` | 토큰 입력, 시작/다시 보정/중지, 상태, 스위치 두 개(정보 표시, 키보드 자동 표시) |
-| `demo/` | 시연 페이지(`/demo`). `index.html` 첫 화면(테스트 \| 게임), `test.html` 기능 점검(예전 demo.html), `games.html` 목록, `ghost`·`ship`·`mole`·`math.html` 게임. `gaze.js`가 content.js가 보내는 시선 좌표(없으면 마우스)를 받고, `kit.js`는 게임 공용(캔버스·입자·효과음·최고 점수), `style.css`는 공용 모양. 게임은 화면 양옆과 아래 끝을 조금 비운 '무대'에서만 한다(카메라에서 먼 쪽은 시선 오차가 크다). 비우는 크기는 `config.toml` `[game]`이고, 서버가 `/demo/settings.js`로 요청마다 다시 읽어 넘기므로 새로고침만 하면 된다. 그래서 게임 코드는 `innerWidth`가 아니라 `view.w/h`를, 시선은 무대 좌표인 `gaze.x/y`를 쓴다. 유령·운석·셈 게임 장면은 캔버스로 그리고, 두더지는 Blender로 미리 구운 그림(`img/mole/`, 작은 화면용·큰 화면용 중 한 벌만 읽음)과 `mole_fx.js`(흙·먼지·고리·점수 글자)를 쓴다. 모두 인터넷 없이 동작한다. `img/*.jpg`는 게임 목록용 실제 게임 화면 캡처. 게임은 모두 클릭 없이 좌표만 쓴다(두더지·덧셈 곱셈은 응시, 시작 버튼만 클릭) |
+| `demo/` | 시연 페이지(`/demo`). `index.html` 첫 화면(테스트 \| 게임), `test.html` 기능 점검(예전 demo.html), `games.html` 목록, `ghost`·`ship`·`mole`·`math.html` 게임. `gaze.js`가 content.js가 보내는 시선 좌표(없으면 마우스)를 받고, `kit.js`는 게임 공용(캔버스·입자·효과음·최고 점수), `style.css`는 공용 모양. 바라보거나 누를 것은 화면 양옆과 아래 끝을 조금 뺀 '무대' 안에만 두고(카메라에서 먼 쪽은 시선 오차가 크다), 배경은 창 전체(`view.full`)에 그린다. 빼는 크기는 `config.toml` `[game]`이고, 서버가 `/demo/settings.js`로 요청마다 다시 읽어 넘기므로 새로고침만 하면 된다. 그래서 게임 코드는 `innerWidth`가 아니라 `view.w/h`를, 시선은 무대 좌표인 `gaze.x/y`를 쓴다. 유령·운석·셈 게임 장면은 캔버스로 그리고, 두더지는 Blender로 미리 구운 그림(`img/mole/`, 작은 화면용·큰 화면용 중 한 벌만 읽음)과 `mole_fx.js`(흙·먼지·고리·점수 글자)를 쓴다. 모두 인터넷 없이 동작한다. `img/*.jpg`는 게임 목록용 실제 게임 화면 캡처. 게임은 모두 클릭 없이 좌표만 쓴다(두더지·덧셈 곱셈은 응시, 시작 버튼만 클릭) |
 | `vendor/unigaze.py` | UniGaze-B를 torch만으로 다시 쓴 것. 설치 때 ONNX 변환에만 쓴다 |
 | `scripts/` | `download_models.py`(가중치 → ONNX), `build_words.py`(추천 단어), `check_cpu.py`(카메라 없이 모델 점검, setup.ps1 마지막에 실행), `check_camera.py`(카메라·얼굴·시선 확인), `compare_inputs.cjs`(보정 기록으로 시선 입력 방식별 오차 비교), `replay_clicks.cjs`(클릭 기록으로 클릭 연속 보정 켬/끔 비교), `compare_selectors.cjs`(보정 기록의 떨림으로 대상 고르기 방식 비교), `compare_filters.cjs`(보정 기록으로 떨림 필터의 떨림·따라감 비교), `calibrate_camera.py`(휴대폰·태블릿 화면 체스판으로 카메라 내부 파라미터 재기), `bench_mega_cook.cjs`(가상 사용자로 빠른 보정·자세 모델·자세 필터 비교), `bench_backend_pose.py`(가상 얼굴로 머리 자세·시선 평면 교점 오차, 눈 판정 오탐 측정), `mole_bake/`(두더지 게임 그림을 굽는 Blender 스크립트. 카메라·구멍 위치는 `base.py` 한 곳), `pack_mole.py`(구운 그림 → `demo/img/mole/`, 메모리 상한을 넘으면 실패) |
 | `setup.*`, `start.*` | uv로 Python 3.11 venv·CPU torch·requirements·모델 변환 / 서버 실행 |

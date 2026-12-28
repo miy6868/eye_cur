@@ -9,13 +9,14 @@
   globalThis.GazeCore.refreshModules?.();
   const {gazeInput, selectGaze, calibrationOrder, predictFrame, POSE_FILTER_NAME, PointCollector, robustPointSummary, pickRevisits, mergeVisits, FAST_CAL_DEFAULTS,
     fitPoseModel, refitPoseWithClicks, poseSample, PoseStabilizer, adaptiveEyeRange, DebouncedEyeWarning, frameConfidence,
-    clickSample, refitWithClicks, predict, Blink, MouthClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
+    clickSample, refitWithClicks, predict, Blink, MouthClick, NoClick, NearestSelector, BayesSelector, MovingAverage, ExponentialSmoothing, FixationFilter, FILTERS, DEFAULT_FILTER, RateMeter, jitter, sameLayout, CALIBRATION_POINTS, CALIBRATION_ORDER, gazeRecord, medianGaze, fitPoints, average, correctDrift, eyeRange, eyeSize, suggest, textChange, scrollSpeed, mouthPhase, mouthRing, SETTINGS, SHORTCUTS, MY_WORDS, configure} = globalThis.GazeCore;
   // 조정 값(config.toml → 서버 → settings 메시지). 객체를 잡아 두면 값이 바뀌어도 새 값을 본다
   const CLICK = SETTINGS.click, CAL = SETTINGS.calibration;
   // 클릭 방식: config.toml [click] mode. 'mouth' = 입 벌리기 클릭(기본), 'eyes' = 양눈 감기 클릭
   const usesMouth = () => CLICK.mode !== 'eyes';
+  const clickerType = () => !CLICK.enabled ? NoClick : usesMouth() ? MouthClick : Blink; // enabled = false면 클릭도 메뉴도 없다
   const seconds = ms => (ms / 1000).toFixed(1);
-  const clickHint = () => usesMouth() ? `입을 ${seconds(CLICK.mouth_min_ms)}~${seconds(CLICK.mouth_max_ms)}초 벌렸다 다무세요` : `양눈을 ${seconds(CLICK.eyes_min_ms)}~${seconds(CLICK.eyes_max_ms)}초 감았다 뜨세요`;
+  const clickHint = () => !CLICK.enabled ? '클릭 꺼짐(config.toml)' : usesMouth() ? `입을 ${seconds(CLICK.mouth_min_ms)}~${seconds(CLICK.mouth_max_ms)}초 벌렸다 다무세요` : `양눈을 ${seconds(CLICK.eyes_min_ms)}~${seconds(CLICK.eyes_max_ms)}초 감았다 뜨세요`;
   // 대상 고르기: config [select] method("nearest" 가까운 순 머무름 / "bayes" 증거 누적). 정보 표시를 켜면 B 키로 바꿔 볼 수 있다
   const selectors = {nearest: {name: '가까운 순', create: () => new NearestSelector()}, bayes: {name: '증거 누적', create: () => new BayesSelector()}};
   let selectMethod = null, nearest = null;
@@ -159,7 +160,7 @@
     // 서버 설정은 한 번 받으면 계속 유효하다(창 배치가 바뀌어 settings 없이 다시 시작해도 config.toml 값을 그대로 쓴다)
     hasServerSettings = !!message.settings || hasServerSettings; pendingCalibration = null; selectorTouched = false;
     if (message.settings) { configure(message.settings); useSelector(SETTINGS.select.method); }
-    end(); currentContext = message.context; running = true; model = null; useDefaultFilter(); resetFilter(); clicker = usesMouth() ? new MouthClick() : new Blink();
+    end(); currentContext = message.context; running = true; model = null; useDefaultFilter(); resetFilter(); clicker = new (clickerType())();
     poseStabilizer?.reset(); eyeWarning?.reset();
     ids = new WeakMap(); idNumber = 0; lastStatus = ''; lastFrame = performance.now();
     layout = geometry();
@@ -674,7 +675,7 @@
     if (Number.isFinite(message.openness)) shadow.querySelector('#eyes').textContent += ` · 눈 열림 ${Math.round(message.openness * 100)}%`;
     // 문턱값(벌림 > 0.20, 다뭄 < 0.12)을 맞출 수 있게 MAR 값을 그대로 보여 준다
     const mar = Number.isFinite(message.mar) ? message.mar.toFixed(2) : '-';
-    shadow.querySelector('#mouth').textContent = `입 ${message.mouthOpen ? '벌림' : '다뭄'} · MAR ${mar}`;
+    shadow.querySelector('#mouth').textContent = CLICK.enabled ? `입 ${message.mouthOpen ? '벌림' : '다뭄'} · MAR ${mar}` : '클릭 꺼짐';
     if (Number.isFinite(message.headRoll)) showHead(message);
     showPerf(message, now);
     // 보정 중에는 페이지 초점을 따지지 않는다: 점이 화면에 보이기만 하면 되고,
@@ -1034,7 +1035,7 @@
   function applyServerSettings(message) {
     hasServerSettings = true;
     configure(message);
-    if (clicker && !clicker.active && usesMouth() !== clicker instanceof MouthClick) clicker = usesMouth() ? new MouthClick() : new Blink();
+    if (clicker && !clicker.active && !(clicker instanceof clickerType())) clicker = new (clickerType())();
     if (!running || !shadow) return;
     if (!selectorTouched) useSelector(SETTINGS.select.method);
     if (!filterTouched && useDefaultFilter()) resetFilter(); // 사용자가 F로 고른 필터는 그대로 둔다

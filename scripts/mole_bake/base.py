@@ -1,6 +1,6 @@
 """두더지 게임 그림 굽기의 공통 기준: 카메라·조명·구멍 위치. 모든 렌더가 이 파일을 import 한다.
 굽는 순서(Blender 5.3, 결과는 이 폴더의 out/, 중간 파일은 wip/. 둘 다 git 제외):
-  env.py(build → tile → mask → stitch), mole.py(normal·gold 0~15), fx.py → fx_pack.py → fx_tint.py
+  env.py(build → tile → mask → stitch → over), mole.py(normal·gold 0~15), fx.py → fx_pack.py → fx_tint.py
   마지막으로 scripts/pack_mole.py out/mole out/env out/fx_final
 카메라는 원점, +Y를 본다, Z가 위. 화면은 16:9. 1 단위 = 구멍 반지름."""
 import bpy, math
