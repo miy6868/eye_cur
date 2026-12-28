@@ -45,8 +45,9 @@
 <script src="kit.js"></script>
 <script>
   const MELT_S = .45;      // 바라보기 시작해서 다 탈 때까지(보통 유령)
-  const LOOK_MARGIN = 70;  // 유령 둘레 밖으로 이만큼까지 바라본 것으로 친다(시선 오차)
-  // 유령이 이 울타리에 닿으면 등불이 약해진다. 울타리가 가장 큰 유령의 시선 판정(반지름 + LOOK_MARGIN)보다 넓어서 등불만 보고 버틸 수는 없다
+  const LOOK_MARGIN = 70;  // 유령 둘레 밖으로 이만큼(화면 px)까지 바라본 것으로 친다(시선 오차)
+  const LOOK_MAX = 95;     // 무대를 줄여 그릴 때 위 여유가 게임 좌표로 커질 수 있는 끝(울타리 안쪽에 머물게)
+  // 유령이 이 울타리에 닿으면 등불이 약해진다. 울타리가 가장 큰 유령의 시선 판정(반지름 70 + LOOK_MAX)보다 넓어서 등불만 보고 버틸 수는 없다
   const FENCE = 170;
   const TYPES = {
     ghost: {body: [228, 238, 255], halo: [150, 200, 255], r: [34, 46], speed: 1, hp: 1, points: 1},
@@ -59,7 +60,7 @@
   let state = 'attract', t = 0, readyUntil = 0, endAt = 0, spawnIn = 0, sizzleIn = 0, hurtFlash = 0, power = 1;
   let ghosts = [], lives = 3, score = 0, elapsed = 0, kills = 0, combo = 0, maxCombo = 0, lastKill = -9;
   let fogs = [], flies = [];
-  const view = setupCanvas($('#canvas'), build);
+  const view = setupCanvas($('#canvas'), build, {minH: 720});
   const {ctx} = view;
 
   function pine(g, x, base, height, color) {
@@ -165,7 +166,7 @@
   }
 
   function update(dt) {
-    const {w, h} = view, cx = w / 2, cy = h / 2;
+    const {w, h, k} = view, cx = w / 2, cy = h / 2, margin = Math.min(LOOK_MAX, LOOK_MARGIN / k);
     if (state === 'ready' && t > readyUntil) { state = 'play'; banner('시작!', '', 700); Sound.play('go'); }
     if (state === 'play') elapsed += dt;
     spawnIn -= dt;
@@ -180,7 +181,7 @@
       g.x += (dx / d * g.speed * rush - dy / d * sway) * dt;
       g.y += (dy / d * g.speed * rush + dx / d * sway) * dt;
       g.face = dx >= 0 ? 1 : -1;
-      g.looked = state === 'play' && Math.hypot(gaze.x - g.x, gaze.y - g.y) < g.r + LOOK_MARGIN;
+      g.looked = state === 'play' && Math.hypot(gaze.x / k - g.x, gaze.y / k - g.y) < g.r + margin;
       if (g.looked && dt) {
         burning = true;
         g.hp -= dt / (MELT_S * g.type.hp);
@@ -267,8 +268,8 @@
     for (const g of ghosts) drawGhost(g);
     if (state === 'play' || state === 'ready') { // 시선의 빛
       const hot = ghosts.some(g => g.looked);
-      light(ctx, hot ? [255, 200, 140] : [150, 200, 255], gaze.x, gaze.y, 170, hot ? .42 : .28);
-      light(ctx, [220, 235, 255], gaze.x, gaze.y, 36, .3);
+      light(ctx, hot ? [255, 200, 140] : [150, 200, 255], gaze.x / view.k, gaze.y / view.k, 170, hot ? .42 : .28);
+      light(ctx, [220, 235, 255], gaze.x / view.k, gaze.y / view.k, 36, .3);
     }
     parts.draw(ctx);
     for (const f of fogs) if (f.front) { ctx.globalAlpha = f.a * .7; drawSprite(ctx, scene.fog, f.x, f.y, f.scale); }

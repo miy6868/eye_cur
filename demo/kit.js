@@ -12,14 +12,19 @@ const easeOutBack = t => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2; //
 const rgba = ([r, g, b], a = 1) => `rgba(${r},${g},${b},${a})`;
 const $ = selector => document.querySelector(selector);
 
-// 화면 크기 캔버스. 좌표는 CSS px로 쓰고 실제 픽셀은 DPR배
-function setupCanvas(canvas, onResize) {
-  const view = {ctx: canvas.getContext('2d'), w: 0, h: 0};
+// 무대(gaze.js의 stageRect) 크기 캔버스. 좌표는 CSS px로 쓰고 실제 픽셀은 DPR배.
+// minH를 주면 무대가 그보다 낮을 때 게임 좌표를 minH 높이로 두고 통째로 줄여 그린다(속도·크기의 px 상수가 그대로 맞는다).
+// view.k = 게임 좌표 1이 화면에서 몇 px인지. 이때 시선은 gaze.x / view.k로 쓴다
+function setupCanvas(canvas, onResize, {minH = 0} = {}) {
+  const view = {ctx: canvas.getContext('2d'), w: 0, h: 0, k: 1};
   function resize() {
-    view.w = innerWidth; view.h = innerHeight;
-    canvas.width = Math.round(view.w * DPR); canvas.height = Math.round(view.h * DPR);
-    canvas.style.width = `${view.w}px`; canvas.style.height = `${view.h}px`;
-    view.ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    const stage = stageRect();
+    // 캔버스·위쪽 띠·시작 화면·가운데 글자의 자리(style.css)
+    for (const side of ['x', 'y', 'w', 'h']) document.documentElement.style.setProperty(`--stage-${side}`, `${stage[side]}px`);
+    view.k = minH ? Math.min(1, stage.h / minH) : 1;
+    view.w = stage.w / view.k; view.h = stage.h / view.k;
+    canvas.width = Math.round(stage.w * DPR); canvas.height = Math.round(stage.h * DPR);
+    view.ctx.setTransform(DPR * view.k, 0, 0, DPR * view.k, 0, 0);
     onResize?.(view);
   }
   addEventListener('resize', resize);
@@ -204,7 +209,7 @@ addEventListener('keydown', event => { if (event.isTrusted && Sound.on) Sound.st
 const soundButton = document.createElement('button');
 soundButton.className = 'stat';
 function showSound() {
-  soundButton.textContent = !Sound.on ? '소리 꺼짐' : Sound.running() ? '소리 켜짐' : '소리: 마우스로 한 번 누르세요';
+  soundButton.textContent = !Sound.on ? '소리 꺼짐' : Sound.running() ? '소리 켜짐' : '소리 막힘\n마우스로 한 번 누르세요';
 }
 soundButton.onclick = event => {
   // 켜져 있는데 브라우저가 막아 둔 상태면, 실제 마우스 클릭은 끄지 않고 소리를 연다

@@ -12,3 +12,5 @@ logs/
 *.kate-swp
 checkerboard.png
 camera_intrinsics.json
+scripts/mole_bake/out/
+scripts/mole_bake/wip/

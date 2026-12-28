@@ -53,10 +53,11 @@
   const scene = {};
   let stars = [];
   let state = 'attract', t = 0, scroll = 0, slow = 1, flash = 0, endAt = 0, readyUntil = 0, warnIn = 0, demoIn = 0;
-  let ship = {x: innerWidth / 2, y: innerHeight * .8, roll: 0}, rocks = [], cells = [];
+  let rocks = [], cells = [];
   let fuel = 100, score = 0, elapsed = 0, sector = 1, rockIn = 0, cellIn = 0, shield = 0, hearts = HEARTS, record = {cells: 0, near: 0};
-  const view = setupCanvas($('#canvas'), build);
+  const view = setupCanvas($('#canvas'), build, {minH: 720});
   const {ctx} = view;
+  let ship = {x: view.w / 2, y: view.h * .8, roll: 0};
   let planet = makePlanet();
 
   function build({ctx, w, h}) {
@@ -132,7 +133,7 @@
       g.fillStyle = night; g.fillRect(-R, -R, R * 2, R * 2);
       g.restore();
     });
-    return {s, x: rand(.1, .9) * innerWidth, y: -R * 1.6, speed: rand(5, 10)};
+    return {s, x: rand(.1, .9) * view.w, y: -R * 1.6, speed: rand(5, 10)};
   }
 
   const speed = () => state === 'play' || state === 'dying' ? 170 + elapsed * 9 : 140; // 떨어지는 속도: 끝없이 빨라져 결국 피할 수 없게 된다
@@ -191,11 +192,11 @@
 
     // 우주선: 시작 화면에서는 혼자 흔들리고, 게임 중에는 시선을 늦게 따라간다
     const playing = state === 'ready' || state === 'play';
-    const targetX = playing ? clamp(gaze.x, 50, w - 50) : w / 2 + Math.sin(t * .7) * w * .18;
+    const targetX = playing ? clamp(gaze.x / view.k, 50, w - 50) : w / 2 + Math.sin(t * .7) * w * .18;
     const baseY = h * .8, before = ship.x;
     if (!ship.drifting) {
       ship.x += (targetX - ship.x) * Math.min(1, dt * FOLLOW);
-      ship.y = lerp(ship.y, baseY + (playing ? clamp((gaze.y - baseY) / (h * .4), -1, 1) * VERTICAL : Math.sin(t * 1.3) * 8), Math.min(1, dt * 4));
+      ship.y = lerp(ship.y, baseY + (playing ? clamp((gaze.y / view.k - baseY) / (h * .4), -1, 1) * VERTICAL : Math.sin(t * 1.3) * 8), Math.min(1, dt * 4));
       ship.roll = lerp(ship.roll, dt ? clamp((ship.x - before) / dt / 900, -1, 1) : ship.roll, Math.min(1, dt * 8));
     } else { ship.y += 70 * dt; ship.roll += .8 * dt; }
     if (!ship.gone && !ship.drifting && dt) for (const side of [-11, 11]) {
