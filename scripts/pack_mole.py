@@ -39,7 +39,8 @@ def sheet(folder, name, ppr):
 
 
 def shrink_fx(image, frames, k):
-    """오른쪽·아래 빈 곳을 잘라 내고 k배로 줄인다. 좌표도 같이"""
+    """게임이 쓰는 것만 남기고 오른쪽·아래 빈 곳을 잘라 k배로 줄인다. 좌표도 같이"""
+    frames = {name: frames[name] for name in ('clod', 'puff', 'blade', 'petal')}
     rects = [r for list_ in frames.values() for r in list_]
     w, h = max(x + w for x, _, w, _ in rects), max(y + h for _, y, _, h in rects)
     image = image.crop((0, 0, w, h))

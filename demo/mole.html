@@ -134,8 +134,7 @@
     const gold = m.kind === 'gold', points = (gold ? 300 : 100) + 20 * Math.min(combo - 1, 10);
     score += points;
     MoleFX.whack(hole, gold, combo, points);
-    shake.add(gold ? 9 : 6);
-    Sound.play('whack'); if (gold) Sound.play('gold');
+    Sound.play(gold ? 'gold' : 'pickup');
   }
 
   function start() {
@@ -191,12 +190,11 @@
   function setPose(m) {
     const age = t - m.born, p = pose;
     p.rot = p.dx = 0; p.sx = p.sy = 1;
-    if (m.hitAt !== null) { // 납작 → 되튐 → 어질어질 → 쏙
-      const k = t - m.hitAt, spring = Math.exp(-9 * k) * Math.cos(25 * k);
-      p.sy = 1 - .4 * spring; p.sx = 1 + .28 * spring;
-      p.rot = Math.sin(k * 13) * .085 * Math.min(1, k * 5);
-      p.dx = Math.sin(k * 13) * .03;
-      p.frame = k < .12 ? 12 : 13 + Math.floor((k - .12) * 10) % 3;
+    if (m.hitAt !== null) { // 들켜서 폴짝 → 윙크 → 쏙. 때리는 게임이 아니라 바라보는 게임이라 아파 보이지 않게 한다(사용자)
+      const k = t - m.hitAt, hop = Math.sin(clamp(k / .2, 0, 1) * Math.PI);
+      p.sy = 1 + .07 * hop; p.sx = 1 - .04 * hop;
+      p.rot = Math.sin(k * 9) * .035 * Math.min(1, k * 5);
+      p.frame = k < .16 ? 12 : 13 + Math.floor((k - .16) * 9) % 3;
       const d = clamp((k - .5) / .22, 0, 1);
       p.up = 1 + .05 * Math.sin(Math.min(1, d * 3) * Math.PI) - d * d * 1.02;
       p.sy *= 1 + .16 * d; p.sx *= 1 - .12 * d;
@@ -225,7 +223,7 @@
     }
   }
   function drawMole(m) {
-    const {hole} = m, gold = m.kind === 'gold', hit = m.hitAt !== null, r = hole.rx;
+    const {hole} = m, gold = m.kind === 'gold', r = hole.rx;
     setPose(m);
     const p = pose;
     if (p.up <= .01) return;
@@ -244,12 +242,10 @@
     pen.drawImage(img, p.frame % cell.cols * cell.cw + cell.pad, Math.floor(p.frame / cell.cols) * cell.ch + cell.pad, cell.w, cell.h,
       -cell.ax / cell.ppr, -cell.ay / cell.ppr - flat * .7, cell.w / cell.ppr, cell.h / cell.ppr);
     pen.restore();
-    // 2) 몸에만 묻는 색: 구멍 속 그늘, 뒷줄의 따뜻한 공기, 맞은 순간 번쩍
+    // 2) 몸에만 묻는 색: 구멍 속 그늘, 뒷줄의 따뜻한 공기
     pen.globalCompositeOperation = 'source-atop';
     pen.drawImage(shade, 0, 0, 1, 64, -BOARD.w / 2, -.42, BOARD.w, .42 + flat * 1.1);
     if (hole.far) { pen.globalAlpha = .09; pen.fillStyle = '#ffcf9a'; pen.fillRect(-BOARD.w / 2, -BOARD.up, BOARD.w, BOARD.up + BOARD.down); }
-    const flash = hit ? 1 - (t - m.hitAt) / .09 : 0;
-    if (flash > 0) { pen.globalAlpha = flash * .55; pen.fillStyle = '#fff3d6'; pen.fillRect(-BOARD.w / 2, -BOARD.up, BOARD.w, BOARD.up + BOARD.down); }
     // 3) 구멍 앞 흙과 풀 모양만큼 지운다
     pen.globalCompositeOperation = 'destination-out'; pen.globalAlpha = 1;
     const [sx, sy, sw, sh, dx, dy] = atlas.front[hole.index], u = 1 / (atlas.rx * LAYOUT[hole.index][2]);
@@ -261,39 +257,19 @@
     ctx.drawImage(contact, hole.x - r * 1.75, hole.y - hole.ry * .9, r * 3, hole.ry * 2.9);
     ctx.globalAlpha = 1;
     ctx.drawImage(board, hole.x - r * BOARD.w / 2, hole.y - r * BOARD.up, r * BOARD.w, r * (BOARD.up + BOARD.down));
-    if (hit) drawStars(m, hole.y - r * (tall * p.sy - sink + .12));
-  }
-  function drawStars(m, y) { // 머리 위를 도는 별. 뒤로 돌 때 작고 옅다
-    const k = t - m.hitAt, r = m.hole.rx, list = atlas.fx.star;
-    const show = Math.min(1, k / .12) * clamp((.66 - k) / .14, 0, 1);
-    if (show <= 0) return;
-    for (let i = 0; i < 3; i++) {
-      const a = t * 7.5 + i * TAU / 3, near = .5 + .5 * Math.sin(a), size = r * (.24 + .14 * near) * show;
-      const f = list[(Math.floor(t * 14) + i * 2) % list.length];
-      ctx.globalAlpha = (.55 + .45 * near) * show;
-      ctx.drawImage(art.fx, f[0], f[1], f[2], f[3], m.hole.x + Math.cos(a) * r * .68 - size / 2, y + Math.sin(a) * r * .17 - size / 2, size, size);
-    }
-    ctx.globalAlpha = 1;
   }
   function drawRing(m) { // 응시 진행 고리. 두더지가 나와 있는 동안 늘 옅게 그려 바라볼 영역을 보여 준다
     if (m.hitAt !== null || m.rise <= .5 || t > m.until) return;
     MoleFX.ring(ctx, ringOf(m.hole), Math.min(1, m.dwell), m.kind === 'gold', looking(m.hole), clamp((t - m.born - .04) / .2, 0, 1), m.hole);
   }
-  function draw(dt) {
-    const {w, h} = view, p = shake.power;
-    ctx.save();
-    if (p > .3) { // 흔들릴 때만 살짝 확대해 그림 가장자리가 드러나지 않게 한다
-      const zoom = 1 + 2.2 * p / Math.min(w, h);
-      ctx.translate(w / 2, h / 2); ctx.scale(zoom, zoom); ctx.translate(-w / 2, -h / 2);
-    }
-    shake.apply(ctx, dt);
+  function draw() {
+    const {w, h} = view;
     ctx.drawImage(art.back, 0, 0, w, h);
     MoleFX.drawBehind(ctx);
     for (const m of moles) if (m.hole.far) drawMole(m); // 먼 줄부터
     for (const m of moles) if (!m.hole.far) drawMole(m);
     for (const m of moles) drawRing(m);
     MoleFX.drawFront(ctx);
-    ctx.restore();
   }
   let shown = {};
   function hud() {
@@ -309,7 +285,7 @@
     const dt = tick(now);
     t += dt;
     update(dt);
-    draw(dt);
+    draw();
     hud();
     requestAnimationFrame(frame);
   }

@@ -8,8 +8,7 @@ const MoleFX = (() => {
   const K_PUFF = 1;
   const K_BLADE = 2;
   const K_PETAL = 3;
-  const K_IMPACT = 4;
-  const KIND_NAMES = ['clod', 'puff', 'blade', 'petal', 'impact'];
+  const KIND_NAMES = ['clod', 'puff', 'blade', 'petal'];
 
   let fxImg = null;
   const frameSets = [];
@@ -282,22 +281,12 @@ const MoleFX = (() => {
     const ry = hole.ry || rx * 0.36;
     const hx = hole.x;
     const hy = hole.y;
-    const hitY = hy - rx * 0.65;
+    const hitY = hy - rx * 0.65; // 얼굴 높이
 
-    // 타격선: 표정을 가리지 않게 정수리에 한 번만
-    emit(
-      K_IMPACT,
-      hx, hy - rx * 1.25,
-      0, 0, 0, 0,
-      (gold ? 116 : 100) * s, 0.48, 0.18, 0.90,
-      rand(-0.35, 0.35), 0, 0, 0, 0, 0.05
-    );
-
-    // 흙덩이 분출 (맞힌 순간의 주 효과)
-    const clodCount = gold ? 12 : 10;
-    for (let i = 0; i < clodCount; i++) {
+    // 급히 숨느라 튀는 흙
+    for (let i = 0; i < 6; i++) {
       const a = -Math.PI * 0.5 + rand(-1.02, 1.02);
-      const spd = rand(180, 410) * s;
+      const spd = rand(120, 260) * s;
       emit(
         K_CLOD,
         hx + rand(-rx * 0.55, rx * 0.55), hy + rand(-ry * 0.3, ry * 0.25),
@@ -308,7 +297,7 @@ const MoleFX = (() => {
     }
 
     // 풀잎
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 4; i++) {
       const a = -Math.PI * 0.5 + rand(-1.15, 1.15);
       const spd = rand(145, 310) * s;
       emit(
@@ -506,10 +495,7 @@ const MoleFX = (() => {
       }
       if (alpha <= 0.005) continue;
 
-      let scaleK = 1 + p.grow * u;
-      if (p.kind === K_IMPACT) {
-        scaleK = 0.72 + (1 - (1 - u) * (1 - u)) * 0.58;
-      }
+      const scaleK = 1 + p.grow * u;
       const size = p.size * scaleK;
       if (size <= 0.5) continue;
 
@@ -519,8 +505,8 @@ const MoleFX = (() => {
       if (p.rot) ctx.rotate(p.rot);
 
       const list = frameSets[p.kind];
-      // 먼지·타격선은 수명을 따라 넘기는 연속 그림, 나머지는 태어날 때 고른 한 장
-      const flip = p.kind === K_PUFF || p.kind === K_IMPACT;
+      // 먼지는 수명을 따라 넘기는 연속 그림, 나머지는 태어날 때 고른 한 장
+      const flip = p.kind === K_PUFF;
       const [fx, fy, sw, sh] = list[flip ? Math.min(list.length - 1, Math.floor(u * list.length)) : p.frame];
       const k = size / Math.max(sw, sh);
       ctx.drawImage(fxImg, fx, fy, sw, sh, -sw * k / 2, -sh * k / 2, sw * k, sh * k);
