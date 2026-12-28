@@ -128,7 +128,8 @@
       g.fillStyle = body; g.fillRect(-R, -R, R * 2, R * 2);
       g.rotate(rand(-.4, .4));
       for (let i = 0; i < 10; i++) { g.fillStyle = Math.random() < .5 ? `rgba(255,255,255,${rand(.04, .12)})` : `rgba(0,0,0,${rand(.05, .15)})`; g.fillRect(-R * 1.5, rand(-R, R), R * 3, rand(R * .03, R * .16)); }
-      g.setTransform(DPR, 0, 0, DPR, c * DPR, c * DPR);
+      const px = DPR * enlarge(); // sprite의 기본 배율
+      g.setTransform(px, 0, 0, px, c * px, c * px);
       const night = g.createRadialGradient(-R * .5, -R * .5, R * .2, -R * .2, -R * .2, R * 1.6);
       night.addColorStop(0, 'rgba(0,0,0,0)'); night.addColorStop(.55, 'rgba(0,0,0,.2)'); night.addColorStop(1, 'rgba(2,3,10,.96)');
       g.fillStyle = night; g.fillRect(-R, -R, R * 2, R * 2);

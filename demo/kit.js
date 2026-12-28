@@ -1,7 +1,11 @@
 // 게임 공용 도구: 선명한 캔버스, 미리 그린 그림, 입자, 화면 흔들림, 떠오르는 글자, 효과음(Web Audio 합성), 최고 점수.
 // 학교 노트북은 시선 모델이 CPU를 많이 쓴다. 무거운 그림(배경·빛·운석)은 한 번만 그려 두고 매 프레임에는 drawImage만 한다
-const DPR = Math.min(devicePixelRatio || 1, 1.5);
+// 4K 화면은 픽셀이 1920×1080의 4배라 캔버스를 약 470만 픽셀(1920×1080의 1.5배 배율)까지만 그리고 브라우저가 늘리게 한다
+const DPR = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(4.7e6 / Math.max(screen.width * screen.height, innerWidth * innerHeight)));
 const TAU = Math.PI * 2;
+// 무대가 이보다 높으면(2560×1440·4K 모니터) 게임을 통째로 키운다. 1920×1080 화면까지는 그대로다. style.css --u의 .0012(= 1.2 ÷ 1000)와 맞춘다
+const MAX_H = 1000;
+const enlarge = () => Math.max(1, stageRect().h / MAX_H);
 const FONT = 'system-ui, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif';
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = list => list[Math.floor(Math.random() * list.length)];
@@ -14,7 +18,7 @@ const $ = selector => document.querySelector(selector);
 
 // 창 전체 캔버스. 좌표의 원점과 view.w/h는 무대(gaze.js의 stageRect)이고, 배경은 view.full(창 전체를 무대 좌표로 나타낸 자리)에 그린다.
 // 좌표는 CSS px로 쓰고 실제 픽셀은 DPR배.
-// minH를 주면 무대가 그보다 낮을 때 게임 좌표를 minH 높이로 두고 통째로 줄여 그린다(속도·크기의 px 상수가 그대로 맞는다).
+// minH를 주면 무대가 그보다 낮을 때는 줄이고 MAX_H보다 높을 때는 키워서 통째로 그린다(속도·크기의 px 상수가 그대로 맞는다).
 // view.k = 게임 좌표 1이 화면에서 몇 px인지. 이때 시선은 gaze.x / view.k로 쓴다
 function setupCanvas(canvas, onResize, {minH = 0} = {}) {
   const view = {ctx: canvas.getContext('2d'), w: 0, h: 0, k: 1, full: {x: 0, y: 0, w: 0, h: 0}};
@@ -22,7 +26,7 @@ function setupCanvas(canvas, onResize, {minH = 0} = {}) {
     const stage = stageRect();
     // 위쪽 띠·시작 화면·가운데 글자의 자리(style.css)
     for (const side of ['x', 'y', 'w', 'h']) document.documentElement.style.setProperty(`--stage-${side}`, `${stage[side]}px`);
-    view.k = minH ? Math.min(1, stage.h / minH) : 1;
+    view.k = minH ? Math.min(1, stage.h / minH) * enlarge() : 1;
     view.w = stage.w / view.k; view.h = stage.h / view.k;
     view.full = {x: -stage.x / view.k, y: -stage.y / view.k, w: innerWidth / view.k, h: innerHeight / view.k};
     canvas.width = Math.round(innerWidth * DPR); canvas.height = Math.round(innerHeight * DPR);
@@ -34,7 +38,7 @@ function setupCanvas(canvas, onResize, {minH = 0} = {}) {
   return view;
 }
 // 미리 그려 두는 그림. scale < 1이면 흐릿해도 되는 큰 그림(성운·안개)을 작게 그려 메모리와 시간을 아낀다
-function sprite(w, h, draw, scale = DPR) {
+function sprite(w, h, draw, scale = DPR * enlarge()) {
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.ceil(w * scale)); c.height = Math.max(1, Math.ceil(h * scale));
   const g = c.getContext('2d');

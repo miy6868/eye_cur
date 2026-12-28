@@ -5,8 +5,8 @@
 <title>유령 쫓기</title>
 <link rel="stylesheet" href="style.css">
 <style>
-  .flames { display: inline-flex; gap: 4px; }
-  .flames svg { width: 16px; height: 22px; color: #fbbf77; }
+  .flames { display: inline-flex; gap: calc(4 * var(--u)); }
+  .flames svg { width: max(16px, calc(13 * var(--u))); height: max(22px, calc(18 * var(--u))); color: #fbbf77; }
   .flames svg.out { opacity: .25; }
 </style>
 <!-- 유령 쫓기: 가장자리에서 등불로 다가오는 유령을 바라보면 탄다. 클릭이 없고, 유령 근처만 봐도 되게 판정을 넓게 둔다 -->
@@ -46,7 +46,7 @@
 <script src="kit.js"></script>
 <script>
   const MELT_S = .45;      // 바라보기 시작해서 다 탈 때까지(보통 유령)
-  const LOOK_MARGIN = 70;  // 유령 둘레 밖으로 이만큼(화면 px)까지 바라본 것으로 친다(시선 오차)
+  const LOOK_MARGIN = 70;  // 유령 둘레 밖으로 이만큼(화면 px, 큰 화면에서는 같이 커진다)까지 바라본 것으로 친다(시선 오차)
   const LOOK_MAX = 95;     // 무대를 줄여 그릴 때 위 여유가 게임 좌표로 커질 수 있는 끝(울타리 안쪽에 머물게)
   // 유령이 이 울타리에 닿으면 등불이 약해진다. 울타리가 가장 큰 유령의 시선 판정(반지름 70 + LOOK_MAX)보다 넓어서 등불만 보고 버틸 수는 없다
   const FENCE = 170;
@@ -167,7 +167,7 @@
   }
 
   function update(dt) {
-    const {w, h, k, full} = view, cx = w / 2, cy = h / 2, margin = Math.min(LOOK_MAX, LOOK_MARGIN / k);
+    const {w, h, k, full} = view, cx = w / 2, cy = h / 2, margin = clamp(LOOK_MARGIN / k, LOOK_MARGIN, LOOK_MAX);
     if (state === 'ready' && t > readyUntil) { state = 'play'; banner('시작!', '', 700); Sound.play('go'); }
     if (state === 'play') elapsed += dt;
     spawnIn -= dt;

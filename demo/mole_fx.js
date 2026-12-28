@@ -190,7 +190,7 @@ const MoleFX = (() => {
         if (popups[i].age > slot.age) slot = popups[i];
       }
     }
-    const sz = Math.round(clamp(sizePx, 16, 64));
+    const sz = Math.round(clamp(sizePx, 16, 64) * Math.max(1, viewH / 1000));
     const mx = Math.max(68, sz * 2.5);
     const my = Math.max(44, sz * 1.3);
     slot.active = true;
@@ -324,6 +324,7 @@ const MoleFX = (() => {
     const pts = typeof points === 'number' ? points : (gold ? 300 : 100);
     const sz = (gold ? 50 : 44) * clamp(s, 0.80, 1.22);
     const popY = hy - rx * 1.75; // 튀어 오른 머리 위
+    const step = sz * 1.15 * Math.max(1, viewH / 1000); // addPopup이 큰 화면에서 글자를 키우는 만큼
     addPopup(
       hx, popY,
       gold ? `황금! +${pts}` : `+${pts}`,
@@ -336,7 +337,7 @@ const MoleFX = (() => {
 
     if (combo >= 3) {
       addPopup(
-        hx, popY - sz * 1.15,
+        hx, popY - step,
         `${combo}연속`,
         sz * 0.68,
         '#df9a52',
