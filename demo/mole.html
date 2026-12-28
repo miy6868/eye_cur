@@ -133,8 +133,9 @@
     combo++; caught++; maxCombo = Math.max(maxCombo, combo);
     const gold = m.kind === 'gold', points = (gold ? 300 : 100) + 20 * Math.min(combo - 1, 10);
     score += points;
-    MoleFX.whack(hole, gold, combo, points);
-    Sound.play(gold ? 'gold' : 'pickup');
+    MoleFX.whack(hole, gold, combo, points, ringOf(hole));
+    Object.assign(punch, {at: t, x: hole.x, y: hole.y});
+    Sound.play('catch', combo - 1); if (gold) Sound.play('gold');
   }
 
   function start() {
@@ -186,17 +187,18 @@
   // 두더지 자세. up: 솟은 정도(0 = 구멍 속, 1 = 다 나옴), sx·sy: 늘어남/찌그러짐, 나머지: 기울기·좌우 이동(반지름 배수)·프레임 번호.
   // 규칙이 쓰는 m.rise와 따로 두어 움직임을 바꿔도 판정은 그대로다
   const PEEK = .1, RISE = .26;
+  const punch = {at: -1, x: 0, y: 0};
   const pose = {up: 0, sx: 1, sy: 1, rot: 0, dx: 0, frame: 0};
   function setPose(m) {
     const age = t - m.born, p = pose;
     p.rot = p.dx = 0; p.sx = p.sy = 1;
-    if (m.hitAt !== null) { // 들켜서 폴짝 → 윙크 → 쏙. 때리는 게임이 아니라 바라보는 게임이라 아파 보이지 않게 한다(사용자)
-      const k = t - m.hitAt, hop = Math.sin(clamp(k / .2, 0, 1) * Math.PI);
-      p.sy = 1 + .07 * hop; p.sx = 1 - .04 * hop;
-      p.rot = Math.sin(k * 9) * .035 * Math.min(1, k * 5);
-      p.frame = k < .16 ? 12 : 13 + Math.floor((k - .16) * 9) % 3;
+    if (m.hitAt !== null) { // 들켜서 폴짝 → X 눈 → 쏙. 때리는 게임이 아니라 바라보는 게임이라 아파 보이지 않게 한다(사용자)
+      const k = t - m.hitAt, hop = Math.sin(clamp(k / .3, 0, 1) * Math.PI), land = k > .3 ? Math.exp(-14 * (k - .3)) * Math.sin(30 * (k - .3)) : 0;
+      p.sy = 1 + .17 * hop - .1 * land; p.sx = 1 - .08 * hop + .07 * land;
+      p.rot = Math.sin(k * 11) * .06 * Math.min(1, k * 5);
+      p.frame = k < .14 ? 12 : 13 + Math.floor((k - .14) * 9) % 3;
       const d = clamp((k - .5) / .22, 0, 1);
-      p.up = 1 + .05 * Math.sin(Math.min(1, d * 3) * Math.PI) - d * d * 1.02;
+      p.up = 1 + .12 * hop - d * d * 1.02; // 더 높이 뛰면 몸 아래 잘린 끝이 보인다
       p.sy *= 1 + .16 * d; p.sx *= 1 - .12 * d;
       return;
     }
@@ -263,13 +265,19 @@
     MoleFX.ring(ctx, ringOf(m.hole), Math.min(1, m.dwell), m.kind === 'gold', looking(m.hole), clamp((t - m.born - .04) / .2, 0, 1), m.hole);
   }
   function draw() {
-    const {w, h} = view;
+    const {w, h} = view, k = (t - punch.at) / .28;
+    ctx.save();
+    if (k < 1) { // 잡은 쪽으로 화면이 살짝 당겨졌다 돌아온다
+      const zoom = 1 + .03 * Math.sin(Math.sqrt(k) * Math.PI);
+      ctx.translate(punch.x, punch.y); ctx.scale(zoom, zoom); ctx.translate(-punch.x, -punch.y);
+    }
     ctx.drawImage(art.back, 0, 0, w, h);
     MoleFX.drawBehind(ctx);
     for (const m of moles) if (m.hole.far) drawMole(m); // 먼 줄부터
     for (const m of moles) if (!m.hole.far) drawMole(m);
     for (const m of moles) drawRing(m);
     MoleFX.drawFront(ctx);
+    ctx.restore();
   }
   let shown = {};
   function hud() {

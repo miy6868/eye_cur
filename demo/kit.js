@@ -177,10 +177,10 @@ const Sound = {
     amp.gain.setValueAtTime(.0001, t); amp.gain.exponentialRampToValueAtTime(gain, t + attack); amp.gain.exponentialRampToValueAtTime(.0001, t + time);
     src.connect(filter).connect(amp).connect(this.out); src.start(t, Math.random() * .5); src.stop(t + time + .05);
   },
-  play(name) {
+  play(name, ...args) {
     if (!this.on) return;
     this.start();
-    if (this.running()) SFX[name]?.(this);
+    if (this.running()) SFX[name]?.(this, ...args);
   },
 };
 const SFX = {
@@ -194,7 +194,8 @@ const SFX = {
   hurt: s => { s.tone({type: 'sawtooth', from: 200, to: 45, time: .55, gain: .2}); s.noise({time: .4, gain: .35, from: 900, to: 80}); },
   over: s => [392, 330, 262, 196].forEach((f, i) => s.tone({type: 'triangle', from: f, to: f * .97, time: .45, gain: .15, delay: i * .18})),
   pop: s => s.tone({from: 260, to: 620, time: .13, gain: .12}),
-  whack: s => { s.tone({from: 190, to: 48, time: .22, gain: .65}); s.noise({time: .09, gain: .45, from: 5000, to: 700}); },
+  // 두더지를 잡음: 연속으로 잡을수록 음이 올라간다
+  catch: (s, step) => { const f = 523 * 2 ** (Math.min(step, 7) / 6); s.noise({time: .16, gain: .16, from: 1800, to: 300}); [1, 1.25, 1.5, 2].forEach((k, i) => s.tone({type: 'triangle', from: f * k, time: .22, gain: .17, delay: i * .045})); },
   thud: s => s.noise({time: .15, gain: .2, from: 900, to: 120}),
   gold: s => [1047, 1319, 1568, 2093, 2637].forEach((f, i) => s.tone({from: f, time: .35, gain: .1, delay: i * .05})),
   tick: s => s.tone({type: 'square', from: 1700, time: .035, gain: .04}),

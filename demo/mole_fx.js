@@ -82,6 +82,8 @@ const MoleFX = (() => {
     };
   }
 
+  const BURST_S = 0.38;
+  const burst = {x: 0, y: 0, r: 0, w: 0, age: BURST_S, color: ''};
   const cloud = { x: 0.25, y: 0.62, w: 0.34, h: 0.14, speed: 0.008, alpha: 0.06 };
 
   function ensureCloudSprite() {
@@ -187,7 +189,7 @@ const MoleFX = (() => {
         if (popups[i].age > slot.age) slot = popups[i];
       }
     }
-    const sz = Math.round(clamp(sizePx, 16, 52));
+    const sz = Math.round(clamp(sizePx, 16, 64));
     const mx = Math.max(68, sz * 2.5);
     const my = Math.max(44, sz * 1.3);
     slot.active = true;
@@ -275,70 +277,52 @@ const MoleFX = (() => {
     }
   }
 
-  function whack(hole, gold, combo, points) {
+  function whack(hole, gold, combo, points, ring) {
     const s = holeScale(hole);
     const rx = hole.rx || 80 * s;
     const ry = hole.ry || rx * 0.36;
     const hx = hole.x;
     const hy = hole.y;
-    const hitY = hy - rx * 0.65; // 얼굴 높이
 
-    // 급히 숨느라 튀는 흙
+    // 다 찬 고리가 톡 터지며 퍼진다
+    Object.assign(burst, {x: ring.x, y: ring.y, r: ring.r, w: rx * 0.1, age: 0, color: gold ? '#e8b343' : '#f7f1e1'});
+
+    // 흙·풀·꽃잎은 구멍 양옆에서 위로 솟는다(가운데 얼굴은 가리지 않는다). 연속으로 잡을수록 조금씩 많아진다
+    const more = Math.min(combo, 8);
+    const fountain = (kind, count, speed, gravity, drag, size, life, sway) => {
+      for (let i = 0; i < count; i++) {
+        const side = i % 2 ? 1 : -1;
+        const a = -Math.PI * 0.5 + side * rand(0.16, 0.75);
+        const spd = rand(speed * 0.55, speed) * s;
+        emit(
+          kind,
+          hx + side * rx * rand(0.62, 1.0), hy + rand(-ry * 0.3, ry * 0.3),
+          Math.cos(a) * spd, Math.sin(a) * spd,
+          gravity * s, drag, rand(size * 0.65, size) * s, -0.1, rand(life * 0.65, life), 0.97,
+          rand(0, TAU), rand(-9, 9), sway * s, rand(4.5, 7.5), kind === K_CLOD ? hy + ry * rand(0.6, 1.4) : 0, 0.03
+        );
+      }
+    };
+    fountain(K_CLOD, 12 + more, 720, 1250, 0.3, 34, 1.0, 0);
+    fountain(K_BLADE, 10 + more, 820, 760, 1.6, 40, 1.15, 26);
+    fountain(K_PETAL, (gold ? 26 : 12) + more, 980, 420, 2.3, gold ? 40 : 34, 1.6, 40);
+
+    // 양옆으로 밀려나는 먼지
     for (let i = 0; i < 6; i++) {
-      const a = -Math.PI * 0.5 + rand(-1.02, 1.02);
-      const spd = rand(120, 260) * s;
-      emit(
-        K_CLOD,
-        hx + rand(-rx * 0.55, rx * 0.55), hy + rand(-ry * 0.3, ry * 0.25),
-        Math.cos(a) * spd, Math.sin(a) * spd,
-        1020 * s, 0.32, rand(15, 28) * s, -0.18, rand(0.55, 0.92), 0.98,
-        rand(0, TAU), rand(-12, 12), 0, 0, hy + ry * rand(0.35, 1.35), 0.03
-      );
-    }
-
-    // 풀잎
-    for (let i = 0; i < 4; i++) {
-      const a = -Math.PI * 0.5 + rand(-1.15, 1.15);
-      const spd = rand(145, 310) * s;
-      emit(
-        K_BLADE,
-        hx + rand(-rx * 0.65, rx * 0.65), hy - ry * rand(0, 0.5),
-        Math.cos(a) * spd, Math.sin(a) * spd,
-        430 * s, 1.45, rand(18, 30) * s, -0.06, rand(0.62, 1.02), 0.96,
-        rand(0, TAU), rand(-9, 9), 22 * s, rand(5, 8), 0, 0.04
-      );
-    }
-
-    // 꽃잎은 황금일 때만(평소에는 흰 잡티처럼 보였다)
-    for (let i = 0; gold && i < 7; i++) {
-      const a = -Math.PI * 0.5 + rand(-1.25, 1.25);
-      const spd = rand(115, 280) * s;
-      emit(
-        K_PETAL,
-        hx + rand(-rx * 0.45, rx * 0.45), hitY + rand(-rx * 0.1, rx * 0.35),
-        Math.cos(a) * spd, Math.sin(a) * spd,
-        145 * s, 1.85, rand(15, 24) * s, -0.04, rand(0.82, 1.35), 0.94,
-        rand(0, TAU), rand(-5, 5), 30 * s, rand(4.2, 7.0), 0, 0.06
-      );
-    }
-
-    // 먼지 구름
-    for (let i = 0; i < 6; i++) {
-      const a = rand(-Math.PI, 0);
-      const spd = rand(35, 120) * s;
+      const side = i % 2 ? 1 : -1;
       emit(
         K_PUFF,
-        hx + rand(-rx * 0.65, rx * 0.65), hy + rand(-ry * 0.25, ry * 0.3),
-        Math.cos(a) * spd, Math.sin(a) * spd - 14 * s,
-        -18 * s, 2.2, rand(34, 56) * s, 1.0, rand(0.55, 0.95), 0.95,
-        rand(-0.4, 0.4), rand(-1.4, 1.4), 0, 0, 0, 0.12
+        hx + side * rx * rand(0.7, 1.05), hy + rand(-ry * 0.2, ry * 0.4),
+        side * rand(60, 150) * s, -rand(15, 50) * s,
+        -18 * s, 2.4, rand(44, 70) * s, 0.9, rand(0.55, 0.9), 0.95,
+        rand(-0.4, 0.4), rand(-1.0, 1.0), 0, 0, 0, 0.12
       );
     }
 
     // 평평하고 읽기 쉬운 점수 글자
     const pts = typeof points === 'number' ? points : (gold ? 300 : 100);
-    const sz = (gold ? 36 : 32) * clamp(s, 0.80, 1.22);
-    const popY = hy - rx * 1.15;
+    const sz = (gold ? 50 : 44) * clamp(s, 0.80, 1.22);
+    const popY = hy - rx * 1.75; // 튀어 오른 머리 위
     addPopup(
       hx, popY,
       gold ? `황금! +${pts}` : `+${pts}`,
@@ -396,6 +380,7 @@ const MoleFX = (() => {
     const step = dt > 0 ? (dt > 0.05 ? 0.05 : dt) : 0;
     nowT = typeof t === 'number' ? t : nowT + step;
 
+    burst.age += step;
     cloud.x += cloud.speed * step;
     if (cloud.x > 1.25) cloud.x = -0.25;
 
@@ -480,6 +465,16 @@ const MoleFX = (() => {
       ctx.fill();
     }
 
+    if (burst.age < BURST_S) {
+      const k = 1 - (1 - burst.age / BURST_S) ** 3;
+      ctx.globalAlpha = 1 - k;
+      ctx.strokeStyle = burst.color;
+      ctx.lineWidth = burst.w * (1.6 - k * 1.4);
+      ctx.beginPath();
+      ctx.arc(burst.x, burst.y, burst.r * (1 + 0.24 * k), 0, TAU);
+      ctx.stroke();
+    }
+
     // 입자 (전부 source-over)
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const p = particles[i];
@@ -529,9 +524,9 @@ const MoleFX = (() => {
         sc = u < 0.18 ? lerp(0.88, 1.0, u / 0.18) : 1.0;
       } else if (u < 0.14) {
         const k = u / 0.14;
-        sc = 0.58 + 0.48 * (1 - (1 - k) * (1 - k));
+        sc = 0.45 + 0.80 * (1 - (1 - k) * (1 - k));
       } else if (u < 0.24) {
-        sc = lerp(1.06, 1.0, (u - 0.14) / 0.10);
+        sc = lerp(1.25, 1.0, (u - 0.14) / 0.10);
       }
 
       const alpha = u < 0.68 ? 1 : 1 - (u - 0.68) / 0.32;
