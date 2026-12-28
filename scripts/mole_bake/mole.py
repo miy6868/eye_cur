@@ -92,6 +92,7 @@ M_TOOTH = principled('tooth', (.93, .88, .76), Roughness=.2, Coat_Weight=.6, **S
 M_CLAW = principled('claw', None, Roughness=.35, Coat_Weight=.3)
 M_MOUTH = principled('mouth', None, Roughness=.4)
 M_LINE = principled('line', (.02, .009, .006), Roughness=.4)
+M_CROSS = principled('cross', (.008, .004, .003), Roughness=.85, Specular_IOR_Level=.1)
 M_GOLD = principled('goldtooth', (1, .6, .13), Metallic=.45, Roughness=.2, Emission_Color=(1, .5, .06, 1), Emission_Strength=.22)
 M_GLINT = principled('glint', (0, 0, 0), Emission_Color=(1, .95, .87, 1), Emission_Strength=2.6)
 def hairmat(rough, coat):
@@ -217,7 +218,7 @@ def pose(i):
                  tw=(.010 * math.sin(3 * p), .014 * math.sin(4 * p)), mouth=.8 + .12 * math.sin(p))
     elif i == 12: d.update(sq=.93, eye=1.12, lid='shock', mouth=1.25, mw=.62, brow=(.07, .085), hair=1.2, tilt=.03)   # 들켜서 깜짝
     else:   # 13~15: 만화 같은 X 눈에 웃는 입(소용돌이 눈·혀는 아파 보였고, 윙크는 이상했다)
-        k = i - 13; d.update(sq=[1.02, .985, 1.01][k], tilt=[-.07, .0, .07][k], yaw=[.06, 0, -.06][k], puff=.35, lid='x', lids=(-1, -1), mouth=1.35, mw=1.12, brow=(.05, .065))
+        k = i - 13; d.update(sq=[1.02, .985, 1.01][k], tilt=[-.07, .0, .07][k], yaw=[.06, 0, -.06][k], puff=.35, lid='x', mouth=1.35, mw=1.12, brow=(.05, .065))
     return d
 def deform(p, q):
     s = p.shape; p = p.reshape(-1, 3).copy(); x, y, z = p.T
@@ -268,39 +269,40 @@ def build(i):
     nd = np.clip(sm(.05, .5, noise(nv + 3, 26)) * sm(-.02, .09, nv[:, 2] - .5 * nv[:, 0]) + 1.2 * g2(nv[:, 0] + .09, .045, nv[:, 2] - .04, .035), 0, 1) * .85
     make_mesh('nose', *D((nv + NOSE, nf)), M_NOSE, mix(ncol, SOIL[None], nd), nd)
     # 눈
-    cull = []; LH = []; LC = C_FUR if GOLD else C_LITE * .8   # X 눈 자리는 밝은 털(갈색 털에 X가 묻힌다)
+    cull = []; LH = []
     for s, c, n in EYES:
         R = towards(n); R = np.stack([np.cross([0, 0, 1.], n), n, np.zeros(3)], 1); R[:, 0] /= np.linalg.norm(R[:, 0]); R[:, 2] = np.cross(n, R[:, 0])
         if R[2, 2] < 0: R[:, 2] *= -1
         loc = lambda p: p @ R.T + c                       # 눈 좌표: x 가로, y 앞, z 위
         onb = lambda x, z, e: A([[X, surf(X, Z)[0] - e, Z] for X, Z in zip(c[0] + x, c[2] + z)])
+        if lid == 'x':       # 눈알·눈꺼풀 없이 몸 털을 그대로 잇고 X만 얹는다(눈 자리 색이 다르면 눈구멍처럼 보여 징그럽다)
+            for d in (-1, 1):
+                k = np.linspace(-1, 1, 24); p = onb(s * .012 + k * .1, .035 + k * d * .104, .108); make_mesh('cross', *D(join([tube(p, .036)] + [ell(e, (.036,) * 3, 16, 10) for e in (p[0], p[-1])])), M_CROSS)
         L = q['lids'][0 if s < 0 else 1]
-        sx, sz, sy = .166 * (1.06 if lid == 'shock' else 1), .192 * q['eye'], .085; cull.append((c[0], c[2], sx * 1.0, sz * 1.0))
-        v, f = ell((0, 0, 0), (sx, sz, sy), 48, 40); v = v[:, [0, 2, 1]]; f = f[:, ::-1]; v = np.c_[v[:, 0], v[:, 1], v[:, 2]]
-        e = np.hypot(v[:, 0] / sx - .1 * q['look'], v[:, 2] / sz + .06)
-        iris = sm(.86, .7, e) * sm(.4, .56, e) * sm(.35, -.75, v[:, 2] / sz)
-        col = mix(np.repeat(A([[.006, .004, .004]]), len(v), 0), A([[.16, .06, .022]]), iris)
-        make_mesh('eye', *D((loc(v), f)), M_EYE, col)
-        ax = np.sign(R[0, 0]); gx, gz = (-.03 + .02 * q['look']) * ax, min(.06, L * sz - .046)      # 창문처럼 살짝 누운 빛 하나, 두 눈 같은 쪽
-        if L > .0:
-            nn = A([gx / sx ** 2, sy * math.sqrt(1 - (gx / sx) ** 2 - (gz / sz) ** 2) / sy ** 2, gz / sz ** 2]); py = nn[1] * sy ** 2; nn /= np.linalg.norm(nn)
-            g, gf = ell((0, 0, 0), (.036 if s < 0 else .034, .031, .006), 24, 12, .8)
-            make_mesh('glint', *D((loc(g @ towards(nn).T + A([gx, py, gz]) + nn * .003), gf)), M_GLINT)
-        if L < 1:        # 눈꺼풀: 눈보다 조금 큰 껍질을 아래로 끌어내린다
-            U_, V_ = np.meshgrid(np.linspace(-1, 1, 41) * np.pi / 2, np.linspace(0, 1, 16)); U_, V_ = U_.ravel(), V_.ravel()
-            sl = -.10 * s * ax; X = np.sin(U_); zl = L + sl * X - .16 * (1 - X ** 2) * (L < 0); lim = np.cos(U_)
-            Z = np.clip(zl, -lim, lim) * (1 - V_) + lim * V_
-            pt = lambda X, Z, e: loc(np.stack([X * sx * e, sy * e * np.sqrt(np.clip(1 - X ** 2 - Z ** 2, 0, 1)), Z * sz * e], 1))
-            make_mesh('lid', *D((pt(X, Z, 1.09), grid_faces(41, 16, False))), M_SKIN, LC if lid == 'x' else C_LID)
-            e0 = slice(2, 39)
-            if lid != 'x': make_mesh('lash', *D(tube(pt(X[:41][e0], Z[:41][e0], 1.10), .0105 if L > -.2 else .017)), M_LINE)
-            else:
-                for d in (-1, 1):
-                    k = np.linspace(-.66, .66, 24); make_mesh('cross', *D(tube(pt(k, k * d * .95, 1.34), .034)), M_LINE)
-            pr = np.random.default_rng(3 + s); h = 5000; ux = pr.uniform(-.98, .98, h); lm = np.sqrt(1 - ux ** 2); zb = np.clip(L + sl * ux - .16 * (1 - ux ** 2) * (L < 0), -lm, lm)
-            uz = zb + (lm - zb) * pr.random(h); r0 = pt(ux, uz, 1.09); o3 = pt(ux, uz, 1.3) - r0; o3 /= np.linalg.norm(o3, axis=1)[:, None]
-            hd = (o3 * .55 + A([s * .25, -.1, -.6]) + pr.normal(0, .16, (h, 3))) * .046 * np.clip((uz - zb) * 3 + .35, 0, 1)[:, None]
-            LH.append((r0[:, None] + hd[:, None] * np.linspace(0, 1, 4)[None, :, None], (LC if lid == 'x' else C_FUR) * np.exp(pr.normal(0, .15, h))[:, None]))
+        if lid != 'x':
+            sx, sz, sy = .166 * (1.06 if lid == 'shock' else 1), .192 * q['eye'], .085; cull.append((c[0], c[2], sx * 1.0, sz * 1.0))
+            v, f = ell((0, 0, 0), (sx, sz, sy), 48, 40); v = v[:, [0, 2, 1]]; f = f[:, ::-1]; v = np.c_[v[:, 0], v[:, 1], v[:, 2]]
+            e = np.hypot(v[:, 0] / sx - .1 * q['look'], v[:, 2] / sz + .06)
+            iris = sm(.86, .7, e) * sm(.4, .56, e) * sm(.35, -.75, v[:, 2] / sz)
+            col = mix(np.repeat(A([[.006, .004, .004]]), len(v), 0), A([[.16, .06, .022]]), iris)
+            make_mesh('eye', *D((loc(v), f)), M_EYE, col)
+            ax = np.sign(R[0, 0]); gx, gz = (-.03 + .02 * q['look']) * ax, min(.06, L * sz - .046)      # 창문처럼 살짝 누운 빛 하나, 두 눈 같은 쪽
+            if L > .0:
+                nn = A([gx / sx ** 2, sy * math.sqrt(1 - (gx / sx) ** 2 - (gz / sz) ** 2) / sy ** 2, gz / sz ** 2]); py = nn[1] * sy ** 2; nn /= np.linalg.norm(nn)
+                g, gf = ell((0, 0, 0), (.036 if s < 0 else .034, .031, .006), 24, 12, .8)
+                make_mesh('glint', *D((loc(g @ towards(nn).T + A([gx, py, gz]) + nn * .003), gf)), M_GLINT)
+            if L < 1:        # 눈꺼풀: 눈보다 조금 큰 껍질을 아래로 끌어내린다
+                U_, V_ = np.meshgrid(np.linspace(-1, 1, 41) * np.pi / 2, np.linspace(0, 1, 16)); U_, V_ = U_.ravel(), V_.ravel()
+                sl = -.10 * s * ax; X = np.sin(U_); zl = L + sl * X - .16 * (1 - X ** 2) * (L < 0); lim = np.cos(U_)
+                Z = np.clip(zl, -lim, lim) * (1 - V_) + lim * V_
+                pt = lambda X, Z, e: loc(np.stack([X * sx * e, sy * e * np.sqrt(np.clip(1 - X ** 2 - Z ** 2, 0, 1)), Z * sz * e], 1))
+                make_mesh('lid', *D((pt(X, Z, 1.09), grid_faces(41, 16, False))), M_SKIN, C_LID)
+                e0 = slice(2, 39)
+                make_mesh('lash', *D(tube(pt(X[:41][e0], Z[:41][e0], 1.10), .0105 if L > -.2 else .017)), M_LINE)
+                pr = np.random.default_rng(3 + s); h = 5000; ux = pr.uniform(-.98, .98, h); lm = np.sqrt(1 - ux ** 2); zb = np.clip(L + sl * ux - .16 * (1 - ux ** 2) * (L < 0), -lm, lm)
+                uz = zb + (lm - zb) * pr.random(h); r0 = pt(ux, uz, 1.09); o3 = pt(ux, uz, 1.3) - r0; o3 /= np.linalg.norm(o3, axis=1)[:, None]
+                hd = (o3 * .55 + A([s * .25, -.1, -.6]) + pr.normal(0, .16, (h, 3))) * .046 * np.clip((uz - zb) * 3 + .35, 0, 1)[:, None]
+                LH.append((r0[:, None] + hd[:, None] * np.linspace(0, 1, 4)[None, :, None], C_FUR * np.exp(pr.normal(0, .15, h))[:, None]))
         # 눈썹
         t = np.linspace(-1, 1, 16); up = q['brow'][0 if s < 0 else 1]; ang = -.02 if lid == 'shock' else .03 if s < 0 else -.014
         tv = np.random.default_rng(5 + s); h = 420; tt = tv.uniform(-1, 1, h); th_ = tv.uniform(-1, 1, h) * .02 * np.sqrt(1.05 - tt ** 2)      # 눈썹도 털이다

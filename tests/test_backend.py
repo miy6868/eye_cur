@@ -24,6 +24,15 @@ class SocketTests(unittest.TestCase):
         for page in ('games.html', 'ghost.html', 'ship.html', 'mole.html', 'math.html', 'gaze.js', 'kit.js', 'style.css', 'img/ship.jpg'):
             self.assertEqual(self.client.get(f'/demo/{page}').status_code, 200, page)
 
+    def test_game_settings(self):
+        page = self.client.get('/demo/settings.js')
+        self.assertIn('javascript', page.headers['content-type'])
+        self.assertEqual(page.headers['cache-control'], 'no-cache')
+        with patch.object(server, 'load', return_value={'game': {'side_margin': 7}}):  # 켜 둔 채 고친 값이 바로 나온다
+            self.assertEqual(self.client.get('/demo/settings.js').text, 'window.gameSettings = {"side_margin": 7};')
+        with patch.object(server, 'load', side_effect=ValueError):  # 고치는 중이라 형식이 틀리면 켤 때 값
+            self.assertEqual(self.client.get('/demo/settings.js').text, page.text)
+
     def test_bad_origin_and_token(self):
         with self.assertRaises(WebSocketDisconnect):
             with self.client.websocket_connect('/ws', headers={'origin': 'https://example.com'}): pass

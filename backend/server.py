@@ -8,9 +8,10 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from backend.config import CONFIG
+from backend.config import CONFIG, load
 
 ROOT = Path(__file__).resolve().parents[1]
 runtime_path = ROOT / "runtime.json"
@@ -134,6 +135,16 @@ async def socket(ws: WebSocket):
         active = False
         with contextlib.suppress(Exception):
             await ws.close()
+
+
+# 게임 여백(config.toml [game]). 새로고침만으로 바꿔 볼 수 있게 요청마다 파일을 다시 읽는다. 아래 mount보다 먼저 있어야 한다
+@app.get("/demo/settings.js")
+def demo_settings():
+    try:
+        game = load().get("game", {})
+    except (OSError, ValueError):  # 고치는 중이라 형식이 틀렸으면 서버를 켤 때 읽은 값
+        game = CONFIG.get("game", {})
+    return Response(f"window.gameSettings = {json.dumps(game, default=str)};", media_type="text/javascript")
 
 
 # 시연 페이지(첫 화면·테스트·게임). /demo는 /demo/로 넘어가 index.html을 연다

@@ -42,6 +42,7 @@
     <div class="actions"><button class="cta" id="again">다시 하기</button><a class="alt" href="games.html">게임 목록</a></div>
   </div>
 </section>
+<script src="settings.js"></script>
 <script src="gaze.js"></script>
 <script src="kit.js"></script>
 <script src="mole_fx.js"></script>
@@ -49,14 +50,15 @@
   const GAME_S = 60;
   const DWELL = .5;  // 이만큼(초) 바라보면 잡는다
   const DECAY = 1.5; // 눈을 떼면 고리가 줄어드는 빠르기(채우는 빠르기의 배수). 바로 0으로 하면 시선 떨림에 매번 처음부터였다
-  const LAYOUT = [[.25, .47, .78], [.5, .47, .78], [.75, .47, .78], [.2, .8, 1], [.5, .8, 1], [.8, .8, 1]]; // x, y(화면 비율), 크기(뒷줄은 작게)
+  const LAYOUT = [[.25, .47, .78], [.5, .47, .78], [.75, .47, .78], [.2, .8, 1], [.5, .8, 1], [.8, .8, 1]]; // x, y(배경 그림 비율), 크기(뒷줄은 작게)
   const holes = LAYOUT.map(() => ({}));
   let state = 'attract', t = 0, readyUntil = 0, startAt = 0, next = 0, lastTick = 0;
   let moles = [], current = null, lastHole = null, score = 0, caught = 0, missed = 0, combo = 0, maxCombo = 0;
 
   // ── 그림: Blender로 구워 scripts/pack_mole.py로 묶은 것(demo/img/mole/). 매 프레임 drawImage만 한다 ──
   // 그림은 두 벌이다. 무대 크기에 맞는 한 벌만 읽는다(작은 화면에서 큰 그림을 쓰면 메모리가 는다)
-  const wanted = () => stageRect().h * DPR > 780 ? 'large' : 'small';
+  const wanted = () => scene.h * DPR > 780 ? 'large' : 'small';
+  const scene = {x: 0, y: 0, w: 0, h: 0}; // 16:9 배경 그림이 놓이는 자리. 무대를 꽉 채우고 넘치는 쪽은 잘린다
   let size = '';
   const art = {};      // back, front, mole, gold, fx (디코드된 그림)
   let atlas = null;    // 다 불러온 뒤에만 채운다
@@ -77,10 +79,12 @@
   }, 1);
 
   function build({w, h}) {
-    const base = Math.min(w * .1, h * .15);
+    scene.w = Math.max(w, h * 16 / 9); scene.h = scene.w * 9 / 16;
+    scene.x = (w - scene.w) / 2; scene.y = (h - scene.h) * .65; // 위쪽 하늘을 더 많이 자른다
+    const base = scene.h * .15;
     LAYOUT.forEach(([fx, fy, s], i) => {
       const rx = base * s;
-      Object.assign(holes[i], {x: fx * w, y: fy * h, rx, ry: rx * (i < 3 ? .295 : .38), index: i, far: i < 3}); // 뒷줄은 더 비스듬히 보여 납작하다
+      Object.assign(holes[i], {x: scene.x + fx * scene.w, y: scene.y + fy * scene.h, rx, ry: rx * (i < 3 ? .295 : .38), index: i, far: i < 3}); // 뒷줄은 더 비스듬히 보여 납작하다
     });
     if (!atlas) return;
     MoleFX.resize({w, h});
@@ -265,13 +269,13 @@
     MoleFX.ring(ctx, ringOf(m.hole), Math.min(1, m.dwell), m.kind === 'gold', looking(m.hole), clamp((t - m.born - .04) / .2, 0, 1), m.hole);
   }
   function draw() {
-    const {w, h} = view, k = (t - punch.at) / .28;
+    const k = (t - punch.at) / .28;
     ctx.save();
     if (k < 1) { // 잡은 쪽으로 화면이 살짝 당겨졌다 돌아온다
       const zoom = 1 + .03 * Math.sin(Math.sqrt(k) * Math.PI);
       ctx.translate(punch.x, punch.y); ctx.scale(zoom, zoom); ctx.translate(-punch.x, -punch.y);
     }
-    ctx.drawImage(art.back, 0, 0, w, h);
+    ctx.drawImage(art.back, scene.x, scene.y, scene.w, scene.h);
     MoleFX.drawBehind(ctx);
     for (const m of moles) if (m.hole.far) drawMole(m); // 먼 줄부터
     for (const m of moles) if (!m.hole.far) drawMole(m);
